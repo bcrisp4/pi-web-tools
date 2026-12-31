@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { access, mkdir, open, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { mkdir, open, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import ipaddr from "ipaddr.js";
 import { normalizeHostname } from "./policy.js";
@@ -192,7 +192,6 @@ export class BlocklistStore {
     }
 
     try {
-      await access(this.cachePath);
       const content = await readFile(this.cachePath, "utf8");
       const parsed = parseCachedStatus(JSON.parse(content));
       if (!parsed) {
