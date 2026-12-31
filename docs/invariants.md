@@ -5,7 +5,7 @@
 | ID | Guarantee | Evidence |
 | --- | --- | --- |
 | INV-01 | Every page hop passes URL and blocklist checks. The socket lookup validates all DNS answers before connecting. Only anonymous GETs on default ports are allowed. | [URL and address policy](../test/policy.test.ts), [redirects and lookup](../test/fetch.test.ts), [live TLS](../test/page.integration.ts) |
-| INV-02 | The Brave client alone reads the key. It sends the subscription header only to fixed Brave endpoints and rejects redirects. Feed URLs are fixed and separate from model input. | [Loopback redirect](../test/search.test.ts), [feed requests](../test/extension.test.ts), [Pi session](../test/session.test.ts) |
+| INV-02 | The Brave client alone reads the key. It sends the subscription header only to fixed Brave endpoints and rejects redirects. Feed URLs are fixed and separate from model input. | [Loopback redirect](../test/search.test.ts), [feed requests](../test/extension.test.ts), [live feeds](../test/feeds.integration.ts), [Pi session](../test/session.test.ts) |
 | INV-03 | The only extension state on disk is the blocklist cache. Publish it by atomic rename. A failed feed keeps its previous domains. Cancellation by one caller leaves a shared refresh running. | [Cache persistence and concurrency](../test/blocklist.test.ts) |
 | INV-04 | A failed refresh may allow public pages. Report stale or missing protection before the URL so truncation preserves the warning. Network restrictions always apply. | [Warnings and truncation](../test/extension.test.ts), [blocked subdomain](../test/session.test.ts) |
 

@@ -14,5 +14,5 @@
 | Change | Run | Reason |
 | --- | --- | --- |
 | Source, tests or dependencies | `just check` | Enforce module boundaries and exercise Pi in isolation. |
-| Page transport | `just integration` | A fake request cannot verify DNS and TLS. |
+| Page transport or feeds | `just integration` | A fake request cannot verify DNS and TLS. |
 | Scripts or workflows | `just lint-repo` | Catch shell and workflow errors before pushing. |

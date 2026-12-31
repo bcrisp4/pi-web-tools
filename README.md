@@ -112,7 +112,7 @@ The extension maintains a local blocklist cache that refreshes at most once ever
 | Source | Data | URL |
 | --- | --- | --- |
 | URLhaus (via `malware-filter`) | Malware distribution domains | `https://malware-filter.gitlab.io/malware-filter/urlhaus-filter-domains.txt` |
-| HaGeZi Threat Intelligence Feeds (Medium) | Malware, C2, phishing, scam, and cryptojacking domains | `https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/tif.medium-onlydomains.txt` |
+| HaGeZi Threat Intelligence Feeds (Medium) | Malware, C2, phishing, scam, and cryptojacking domains | `https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/tif.medium-onlydomains.txt` |
 | CERT Polska Warning List v2 | Phishing and fraud domains | `https://hole.cert.pl/domains/v2/domains.txt` |
 | OpenPhish Community Feed | Phishing URLs and domains | `https://raw.githubusercontent.com/openphish/public_feed/refs/heads/main/feed.txt` |
 

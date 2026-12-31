@@ -12,7 +12,7 @@ Use Node.js 22.19 or later, npm and [just](https://github.com/casey/just). Repos
 | Command | Coverage |
 | --- | --- |
 | `just check` or `npm run check` | Import restrictions, strict types and Vitest. Includes a real Pi process with a temporary home and loopback provider. No provider credentials or public network required after installation. |
-| `just integration` | Fetch RFC 9110 over public DNS and TLS with the production page transport. No threat feeds or Brave credits used. |
+| `just integration` | Fetch RFC 9110 over public DNS and TLS with the production page transport. Download and parse each [threat feed](README.md#threat-feeds), including the non-commercial OpenPhish feed. Uses no Brave credits. |
 | `just lint-repo` | ShellCheck, zizmor and actionlint. |
 | `npm audit` | Known advisories in the dependency tree. |
 

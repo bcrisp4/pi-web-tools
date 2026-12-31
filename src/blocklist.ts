@@ -9,7 +9,7 @@ export const BLOCKLIST_FAILURE_COOLDOWN_MS = 5 * 60 * 1000;
 export const BLOCKLIST_CACHE_FILE = "blocklist.json";
 export const BLOCKLIST_SOURCES = {
   urlhaus: "https://malware-filter.gitlab.io/malware-filter/urlhaus-filter-domains.txt",
-  hageziTif: "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/tif.medium-onlydomains.txt",
+  hageziTif: "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/tif.medium-onlydomains.txt",
   certPolska: "https://hole.cert.pl/domains/v2/domains.txt",
   openPhish: "https://raw.githubusercontent.com/openphish/public_feed/refs/heads/main/feed.txt",
 } as const;
