@@ -355,7 +355,7 @@ test("deduplicates concurrent refreshes", async () => {
   release!("evil.com\n");
   await Promise.all([first, second]);
 
-  expect(loadFeed).toHaveBeenCalledTimes(3);
+  expect(loadFeed).toHaveBeenCalledTimes(Object.keys(BLOCKLIST_SOURCES).length);
 });
 
 test("parses tab-separated hosts, multiple hosts per line, and inline comments while ignoring bare public suffixes", () => {
@@ -387,6 +387,7 @@ test("treats a structurally invalid cache JSON file as corrupt instead of throwi
 
   expect(status.cacheError).toBe("corrupt cache file");
   expect(status.sources.urlhaus.domains).toEqual([]);
+  expect(status.sources.hageziTif.domains).toEqual([]);
   expect(status.sources.certPolska.domains).toEqual([]);
   expect(status.sources.openPhish.domains).toEqual([]);
 });
@@ -401,14 +402,15 @@ test("does not advance refreshedAt when all sources fail and retries after coold
   });
   const store = new BlocklistStore(stateDir, loadFeed, () => time);
 
+  const sourceCount = Object.keys(BLOCKLIST_SOURCES).length;
   const failedStatus = await store.ensureCurrent();
   expect(failedStatus.refreshedAt).toBeUndefined();
-  expect(loadFeed).toHaveBeenCalledTimes(3);
+  expect(loadFeed).toHaveBeenCalledTimes(sourceCount);
 
   // Within cooldown, ensureCurrent does not hammer unreachable feeds.
   time += 1000;
   await store.ensureCurrent();
-  expect(loadFeed).toHaveBeenCalledTimes(3);
+  expect(loadFeed).toHaveBeenCalledTimes(sourceCount);
 
   // After cooldown, ensureCurrent retries and populates the cache.
   fail = false;

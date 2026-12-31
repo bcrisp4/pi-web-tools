@@ -8,7 +8,8 @@ export const BLOCKLIST_REFRESH_MS = 24 * 60 * 60 * 1000;
 export const BLOCKLIST_FAILURE_COOLDOWN_MS = 5 * 60 * 1000;
 export const BLOCKLIST_CACHE_FILE = "blocklist.json";
 export const BLOCKLIST_SOURCES = {
-  urlhaus: "https://urlhaus.abuse.ch/downloads/hostfile/",
+  urlhaus: "https://malware-filter.gitlab.io/malware-filter/urlhaus-filter-domains.txt",
+  hageziTif: "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/tif.medium-onlydomains.txt",
   certPolska: "https://hole.cert.pl/domains/v2/domains.txt",
   openPhish: "https://raw.githubusercontent.com/openphish/public_feed/refs/heads/main/feed.txt",
 } as const;
@@ -278,13 +279,13 @@ export class BlocklistStore {
 }
 
 function createEmptyStatus(cacheError?: string): BlocklistStatus {
+  const sources = {} as Record<BlocklistSource, CachedSource>;
+  for (const key of Object.keys(BLOCKLIST_SOURCES) as BlocklistSource[]) {
+    sources[key] = { domains: [] };
+  }
   return {
     version: 1,
-    sources: {
-      urlhaus: { domains: [] },
-      certPolska: { domains: [] },
-      openPhish: { domains: [] },
-    },
+    sources,
     ...(cacheError ? { cacheError } : {}),
   };
 }

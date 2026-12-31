@@ -36,6 +36,7 @@ const currentStatus: BlocklistStatus = {
   refreshedAt: Date.now(),
   sources: {
     urlhaus: { domains: ["urlhaus.example"] },
+    hageziTif: { domains: [] },
     certPolska: { domains: [] },
     openPhish: { domains: [] },
   },
@@ -127,6 +128,7 @@ test("web_fetch warns when blocklist refresh fails and the cached status is unav
     version: 1,
     sources: {
       urlhaus: { domains: [] },
+      hageziTif: { domains: [] },
       certPolska: { domains: [] },
       openPhish: { domains: [] },
     },
@@ -169,6 +171,7 @@ test("web_fetch preserves cache warnings even when page text is truncated", asyn
     refreshedAt: Date.now(),
     sources: {
       urlhaus: { domains: ["urlhaus.example"], error: "410" },
+      hageziTif: { domains: [] },
       certPolska: { domains: [] },
       openPhish: { domains: [] },
     },
@@ -229,6 +232,7 @@ test("web-tools-status displays cacheError when cache is corrupt", async () => {
     version: 1,
     sources: {
       urlhaus: { domains: [] },
+      hageziTif: { domains: [] },
       certPolska: { domains: [] },
       openPhish: { domains: [] },
     },
@@ -249,6 +253,7 @@ test("commands report source counts and errors, cache age, and unique domains", 
     refreshedAt: Date.parse("2026-08-13T12:00:00.000Z"),
     sources: {
       urlhaus: { domains: ["shared.example", "urlhaus.example"] },
+      hageziTif: { domains: [] },
       certPolska: { domains: ["shared.example", "cert.example"], error: "source unavailable" },
       openPhish: { domains: [] },
     },
@@ -284,7 +289,7 @@ test("threat feed requests reject redirects", async () => {
 
   await commands.get("web-tools-refresh")!.handler([], { ui: { notify: vi.fn() } });
 
-  expect(undiciFetch).toHaveBeenCalledTimes(3);
+  expect(undiciFetch).toHaveBeenCalledTimes(4);
   for (const [, options] of undiciFetch.mock.calls) {
     expect(options).toMatchObject({ redirect: "error", credentials: "omit" });
   }
