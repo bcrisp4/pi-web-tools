@@ -1,20 +1,20 @@
-import { mkdtempSync } from "node:fs";
 import { rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES } from "@earendil-works/pi-coding-agent";
 import { afterEach, expect, test, vi } from "vitest";
 
-const { testHome, undiciFetch } = vi.hoisted(() => ({
-  testHome: { value: "" },
-  undiciFetch: vi.fn(),
-}));
-
-testHome.value = mkdtempSync(join(tmpdir(), "pi-web-tools-ext-"));
+const { testHome, undiciFetch } = vi.hoisted(() => {
+  const { mkdtempSync } = require("node:fs") as typeof import("node:fs");
+  const { tmpdir } = require("node:os") as typeof import("node:os");
+  const { join } = require("node:path") as typeof import("node:path");
+  return {
+    testHome: mkdtempSync(join(tmpdir(), "pi-web-tools-ext-")),
+    undiciFetch: vi.fn(),
+  };
+});
 
 vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();
-  return { ...actual, homedir: () => testHome.value };
+  return { ...actual, homedir: () => testHome };
 });
 
 vi.mock("undici", async (importOriginal) => {
@@ -28,7 +28,7 @@ import type { BlocklistStatus } from "../blocklist.js";
 afterEach(async () => {
   vi.useRealTimers();
   undiciFetch.mockReset();
-  await rm(testHome.value, { recursive: true, force: true });
+  await rm(testHome, { recursive: true, force: true });
 });
 
 const currentStatus: BlocklistStatus = {
@@ -196,17 +196,17 @@ test("web_fetch surfaces HTTP status codes in formatted output", async () => {
     store: store(),
     fetcher: {
       fetch: async () => ({
-        url: "https://example.com/missing",
-        status: 404,
+        url: "https://example.com/ok",
+        status: 200,
         contentType: "text/plain",
-        text: "Not Found",
+        text: "OK",
         redirects: 0,
       }),
     },
   });
 
-  const result = await tools[0].execute("call", { url: "https://example.com/missing" });
-  expect(result.content[0].text).toContain("Status: 404");
+  const result = await tools[0].execute("call", { url: "https://example.com/ok" });
+  expect(result.content[0].text).toContain("Status: 200");
 });
 
 test("web_fetch rethrows immediately when aborted during blocklist refresh", async () => {

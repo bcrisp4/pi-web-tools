@@ -118,16 +118,26 @@ describe("page retrieval", () => {
     await expect(fetcher.fetch({ url: "https://example.com/a" })).rejects.toThrow("redirect limit");
   });
 
-  test("returns the HTTP status code for non-2xx responses", async () => {
+  test.each([403, 404, 500])("rejects HTTP %i responses before reading the body", async (status) => {
+    let readStarted = false;
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        readStarted = true;
+        controller.enqueue(new Uint8Array(1024));
+        controller.close();
+      },
+    }, { highWaterMark: 0 });
     const fetcher = createWebFetcher({
       checkBlocklist: () => undefined,
-      request: async () => response(404, { "content-type": "text/plain" }, "Not found"),
+      request: async () => ({
+        status,
+        headers: new Headers({ "content-type": "application/octet-stream" }),
+        body,
+      }),
     });
 
-    await expect(fetcher.fetch({ url: "https://example.com/missing" })).resolves.toMatchObject({
-      status: 404,
-      text: "Not found",
-    });
+    await expect(fetcher.fetch({ url: "https://example.com/missing" })).rejects.toThrow(`HTTP ${status}`);
+    expect(readStarted).toBe(false);
   });
 
   test("returns a cache warning without a blocklist cache", async () => {

@@ -71,6 +71,10 @@ export function createWebFetcher(dependencies: WebFetcherDependencies): WebFetch
             continue;
           }
 
+          if (response.status < 200 || response.status >= 300) {
+            throw new Error(`web_fetch failed (HTTP ${response.status}): ${url.href}`);
+          }
+
           const contentType = response.headers.get("content-type") || "";
           assertSupportedContentType(contentType);
 
@@ -137,20 +141,21 @@ export function createPinnedRequest(): WebFetcherDependencies["request"] {
         credentials: "omit",
         headers: {
           Accept: "text/html, text/markdown, text/x-markdown, application/json;q=0.9, text/plain;q=0.8",
-          "User-Agent": "ben-pi-web-fetch/1.0",
+          "User-Agent": "pi-web-tools/0.1.0",
         },
         dispatcher: agent,
         signal: requestSignal,
       });
-      if (!response.body) throw new WebPolicyError("response body", "missing response body");
-      const body = response.body as ReadableStream<Uint8Array>;
+      const body = (response.body as ReadableStream<Uint8Array> | null) ?? new Uint8Array(0);
 
       return {
         status: response.status,
         headers: copyHeaders(response.headers),
         body,
         dispose: async () => {
-          await body.cancel().catch(() => undefined);
+          if (body instanceof ReadableStream) {
+            await body.cancel().catch(() => undefined);
+          }
           await agent.destroy();
         },
       };

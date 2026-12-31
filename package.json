@@ -2,6 +2,11 @@
   "name": "@bcrisp4/pi-web-tools",
   "version": "0.1.0",
   "description": "Pi extension providing safe web content retrieval and Brave Search tools",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/bcrisp4/pi-web-tools.git"
+  },
   "private": true,
   "type": "module",
   "keywords": [

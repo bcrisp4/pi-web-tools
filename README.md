@@ -1,31 +1,31 @@
-# Web tools
+# pi-web-tools
 
-Pi extension that provides safe web content retrieval and Brave Search tools.
+Pi extension package that provides safe web content retrieval (`web_fetch`) and Brave Search tools (`web_search`, `news_search`, `image_search`, `place_search`).
 
 ## Install
 
-Set the Brave Search API key in the environment before Pi starts:
+Install directly from GitHub with Pi:
+
+```bash
+pi install git:github.com/bcrisp4/pi-web-tools
+```
+
+Or install from a local clone:
+
+```bash
+git clone https://github.com/bcrisp4/pi-web-tools.git
+cd pi-web-tools
+npm install
+pi install ./
+```
+
+To use the Brave Search tools, set `BRAVE_API_KEY` in the environment before starting Pi:
 
 ```bash
 export BRAVE_API_KEY=your-api-key
 ```
 
-Create a symlink in your Pi extensions directory:
-
-```bash
-mkdir -p ~/.pi/agent/extensions
-ln -s ~/src/pi-web-tools ~/.pi/agent/extensions/pi-web-tools
-```
-
-Verify the symlink:
-
-```bash
-readlink ~/.pi/agent/extensions/pi-web-tools
-```
-
-Expected output: `/Users/ben/src/pi-web-tools`
-
-Reload Pi after you change the API key or the extension.
+Reload Pi after changing the API key or updating the extension.
 
 Brave API access depends on the selected Brave subscription. See the [Brave Search API documentation](https://api.search.brave.com/app/documentation).
 
@@ -35,7 +35,7 @@ Brave API access depends on the selected Brave subscription. See the [Brave Sear
 
 Retrieves static public HTML, plain text, Markdown, and JSON pages as extracted text.
 
-The tool accepts one required parameter: `{ url: string }`. It returns the final URL, content type, redirect count, and extracted plain text. It also returns a warning when no current blocklist cache exists.
+The tool accepts one required parameter: `{ url: string }`. It returns the final URL, HTTP status, content type, redirect count, optional cache warning, and extracted text. Non-2xx HTTP responses return an error without reading the response body.
 
 ### `web_search`
 
@@ -75,11 +75,11 @@ Searches can use a query, a location string, or a latitude and longitude pair. R
 
 ## Brave Search request behavior
 
-All search tools use the `BRAVE_API_KEY` environment variable and send it in the `X-Subscription-Token` header.
+All search tools read `BRAVE_API_KEY` from the environment and send it in the `X-Subscription-Token` header.
 
 Requests use a 30-second timeout. The extension retries HTTP 429 responses once and honors the `Retry-After` header up to a 10-second delay. Pi cancellation signals cancel active requests and retry waits.
 
-The extension returns readable errors for missing API keys, empty queries, non-JSON responses, and failed HTTP requests.
+The extension returns readable errors for missing API keys, empty queries, invalid Goggles rules, non-JSON responses, and failed HTTP requests.
 
 ## Brave Search API endpoints
 
@@ -90,24 +90,22 @@ The extension returns readable errors for missing API keys, empty queries, non-J
 
 ## `web_fetch` security policy
 
-The `web_fetch` tool sends anonymous `GET` requests only. The tool blocks:
+The `web_fetch` tool sends anonymous `GET` requests only. It blocks:
 
 - URLs with credentials, fragments, or non-default ports
-- IP addresses in URLs
-- All non-public addresses: loopback, private, link-local, multicast, reserved, carrier-grade NAT, unique-local IPv6, IPv4-mapped IPv6
+- IPv4 and IPv6 IP literals in URLs
+- All non-public addresses: loopback, private, link-local, multicast, unspecified, broadcast, reserved, carrier-grade NAT, unique-local IPv6, NAT64, 6to4, Teredo, and IPv4-mapped IPv6
 - `localhost` and `.localhost` names
-- Hostnames without a public DNS suffix
+- Hostnames without a registrable public ICANN domain (including bare public suffixes such as `com` or `co.uk`)
 - Known malicious domains from threat blocklists
 
-The tool validates DNS results before each connection to prevent DNS rebinding attacks.
+The tool validates every DNS lookup result in the socket lookup callback before opening a connection to prevent DNS rebinding attacks.
 
-The tool accepts `http` and `https` schemes only. It uses the fixed `User-Agent` header `ben-pi-web-fetch/1.0` and accepts `text/html`, `text/plain`, `text/markdown`, `text/x-markdown`, and `application/json` content types.
-
-The tool rejects PDF documents, images, archives, audio, video, fonts, executables, and unknown content types.
+The tool accepts `http` and `https` schemes only. It uses the fixed `User-Agent` header `pi-web-tools/0.1.0` and accepts `text/html`, `text/plain`, `text/markdown`, `text/x-markdown`, and `application/json` content types. Unsupported content types and non-2xx responses are rejected before reading the response body.
 
 ## Threat feeds
 
-The extension maintains a local blocklist cache that refreshes at most once every 24 hours. The cache stores normalized domain names from these sources:
+The extension maintains a local blocklist cache that refreshes at most once every 24 hours (with a 5-minute retry cooldown when all feeds fail). The cache stores normalized domain names from these sources:
 
 | Source | Data | URL |
 | --- | --- | --- |
@@ -115,11 +113,11 @@ The extension maintains a local blocklist cache that refreshes at most once ever
 | CERT Polska Warning List v2 | Phishing and fraud domains | `https://hole.cert.pl/domains/v2/domains.txt` |
 | OpenPhish Community Feed | Phishing URLs and domains | `https://raw.githubusercontent.com/openphish/public_feed/refs/heads/main/feed.txt` |
 
-The OpenPhish Community Feed permits non-commercial use only. Commercial users must not use this extension while the `BLOCKLIST_SOURCES` configuration includes that source. See `blocklist.ts` for the current source list.
+The OpenPhish Community Feed permits non-commercial use only. Commercial users must not use this extension while `BLOCKLIST_SOURCES` includes that source. See `blocklist.ts` for the current source list.
 
 The extension matches requested hostnames against the blocklist. A match blocks the exact domain and all subdomains.
 
-When a refresh fails, the tool uses the last valid cache and returns a warning. When no cache exists, the tool permits public targets and returns a warning. All local-network policy blocks remain active.
+When a refresh fails, the tool uses the last valid cache and includes a warning in the output header. When no cache exists, the tool permits public targets and returns a warning. All local-network policy blocks remain active.
 
 Cache files are stored in `~/.pi/agent/state/web-tools/`.
 
@@ -127,7 +125,7 @@ Cache files are stored in `~/.pi/agent/state/web-tools/`.
 
 `/web-tools-refresh` refreshes the blocklist cache immediately and reports per-source results.
 
-`/web-tools-status` displays cache age, total domain count, per-source entry counts, update timestamps, and source errors.
+`/web-tools-status` displays cache age, total domain count, cache errors (if any), per-source entry counts, update timestamps, and source errors.
 
 ## Limits
 
@@ -138,7 +136,7 @@ Cache files are stored in `~/.pi/agent/state/web-tools/`.
 - 20 MB limit per blocklist source
 - 30-second timeout per blocklist source fetch
 - 30-second timeout per Brave Search request
-- `web_fetch` output is limited to Pi defaults: 50 KB or 2,000 lines, whichever is reached first
+- Tool output for `web_fetch` and all search tools is limited to Pi defaults: 50 KB or 2,000 lines, whichever is reached first
 
 ## Known limits
 
@@ -153,6 +151,8 @@ Cache files are stored in `~/.pi/agent/state/web-tools/`.
 - Cache DNS results between requests
 
 ## Development
+
+Requires Node.js 22.19 or later.
 
 Install dependencies:
 
@@ -171,3 +171,7 @@ Run the TypeScript check:
 ```bash
 npm run typecheck
 ```
+
+## License
+
+MIT. See [LICENSE](LICENSE). Note the non-commercial usage restriction for the OpenPhish Community Feed above.
