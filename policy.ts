@@ -17,26 +17,32 @@ export function normalizeHostname(hostname: string): string {
   if (!normalized || normalized === "localhost" || normalized.endsWith(".localhost")) {
     throw new WebPolicyError("local hostname", hostname);
   }
-  if (ipaddr.isValid(normalized)) {
+  const ipCandidate =
+    normalized.startsWith("[") && normalized.endsWith("]")
+      ? normalized.slice(1, -1)
+      : normalized;
+  if (ipaddr.isValid(ipCandidate)) {
     throw new WebPolicyError("IP literal", hostname);
   }
   const parsed = parseDomain(normalized);
-  if (!parsed.publicSuffix || !parsed.isIcann) {
+  if (!parsed.domain || !parsed.publicSuffix || !parsed.isIcann) {
     throw new WebPolicyError("public suffix", hostname);
   }
   return normalized;
 }
 
 export function validateInitialUrl(input: string): URL {
-  return validateUrl(new URL(input), "initial URL");
+  return validateUrl(parseUrl(input, undefined, "initial URL"), "initial URL");
 }
 
 export function validateRedirectUrl(location: string, base: URL): URL {
-  return validateUrl(new URL(location, base), "redirect URL");
+  return validateUrl(parseUrl(location, base, "redirect URL"), "redirect URL");
 }
 
 export function assertPublicAddress(address: string): void {
-  const parsed = ipaddr.process(address);
+  // Use ipaddr.parse (not ipaddr.process) so all IPv4-mapped IPv6 addresses
+  // report range "ipv4Mapped" and are rejected alongside other non-unicast ranges.
+  const parsed = ipaddr.parse(address);
   const range = parsed.range();
   if (range !== "unicast") {
     throw new WebPolicyError("non-public address", `${address} is ${range}`);
@@ -46,6 +52,14 @@ export function assertPublicAddress(address: string): void {
 export function assertPublicAddresses(addresses: DnsAddress[]): void {
   if (addresses.length === 0) throw new WebPolicyError("DNS", "no addresses returned");
   for (const { address } of addresses) assertPublicAddress(address);
+}
+
+function parseUrl(input: string, base: URL | undefined, stage: string): URL {
+  try {
+    return base ? new URL(input, base) : new URL(input);
+  } catch {
+    throw new WebPolicyError("URL", `${stage} is malformed`);
+  }
 }
 
 function validateUrl(url: URL, stage: string): URL {

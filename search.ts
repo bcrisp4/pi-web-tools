@@ -11,20 +11,13 @@
  * - `place_search` queries the Brave Place Search API and returns places and
  *   points of interest with address, coordinates, rating, hours, and phone.
  *
- * `web_search` and `news_search` support optional Goggles for custom re-ranking
- * via the full Goggles DSL: hosted URLs, inline rules ($boost/$downrank/$discard
- * with site=, path, or wildcard targeting), or up to 3 mixed values. Invalid
- * Goggles syntax raises a helpful error that lists the valid actions.
- *
- * See the `goggles` parameter metadata for the full syntax and examples, and
- * the Brave Goggles documentation for the complete DSL reference.
- *
  * Requires the `BRAVE_API_KEY` environment variable.
  */
-import { keyHint, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { StringEnum } from "@earendil-works/pi-ai";
-import { Text } from "@earendil-works/pi-tui";
+import { Container, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
+import { truncateToolOutput } from "./truncate.js";
 
 const LLM_CONTEXT_ENDPOINT = "https://api.search.brave.com/res/v1/llm/context";
 const IMAGE_ENDPOINT = "https://api.search.brave.com/res/v1/images/search";
@@ -145,6 +138,13 @@ interface PlaceResponse {
   location?: { coordinates?: [number, number]; name?: string; country?: string };
 }
 
+function stringEnum<const T extends readonly string[]>(
+  values: T,
+  options?: { description?: string; default?: T[number] },
+) {
+  return Type.Unsafe<T[number]>(StringEnum(values, options));
+}
+
 function retryDelayMs(response: Response, attempt: number): number {
   const retryAfter = response.headers.get("retry-after");
   if (retryAfter) {
@@ -162,23 +162,26 @@ function retryDelayMs(response: Response, attempt: number): number {
   return Math.min(1000 * 2 ** (attempt - 1), MAX_RETRY_DELAY_MS);
 }
 
-async function waitForRetry(delayMs: number, signal?: AbortSignal): Promise<void> {
+async function waitForRetry(delayMs: number, label: string, signal?: AbortSignal): Promise<void> {
   if (signal?.aborted) {
-    throw new Error("Brave search request aborted.");
+    throw new Error(`${label} request aborted.`);
   }
 
   await new Promise<void>((resolve, reject) => {
-    const timer = setTimeout(resolve, delayMs);
     const onAbort = () => {
       clearTimeout(timer);
-      reject(new Error("Brave search request aborted."));
+      reject(new Error(`${label} request aborted.`));
     };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, delayMs);
     signal?.addEventListener("abort", onAbort, { once: true });
   });
 }
 
 function requireApiKey(): string {
-  const apiKey = process.env.BRAVE_API_KEY;
+  const apiKey = process.env.BRAVE_API_KEY?.trim();
   if (!apiKey) {
     throw new Error(
       "BRAVE_API_KEY is not set. Set it in the environment and reload pi.",
@@ -201,8 +204,14 @@ function errorDetail(data: unknown): string | undefined {
       if (typeof item.message === "string") return item.message;
     }
   }
-  if (typeof obj.type === "string" && obj.type) return obj.type;
   if (typeof obj.error === "string" && obj.error) return obj.error;
+  if (typeof obj.error === "object" && obj.error !== null) {
+    const nested = obj.error as Record<string, unknown>;
+    if (typeof nested.detail === "string" && nested.detail) return nested.detail;
+    if (typeof nested.message === "string" && nested.message) return nested.message;
+    if (typeof nested.code === "string" && nested.code) return nested.code;
+  }
+  if (typeof obj.type === "string" && obj.type) return obj.type;
   return undefined;
 }
 
@@ -217,8 +226,8 @@ async function braveFetch(
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
     if (signal?.aborted) throw new Error(`${label} request aborted.`);
 
+    const timeoutSignal = AbortSignal.timeout(DEFAULT_TIMEOUT_MS);
     try {
-      const timeoutSignal = AbortSignal.timeout(DEFAULT_TIMEOUT_MS);
       const requestSignal = signal
         ? AbortSignal.any([signal, timeoutSignal])
         : timeoutSignal;
@@ -231,7 +240,7 @@ async function braveFetch(
       });
     } catch (error) {
       if (signal?.aborted) throw new Error(`${label} request aborted.`);
-      if (error instanceof DOMException && error.name === "TimeoutError") {
+      if (timeoutSignal.aborted || (error instanceof DOMException && error.name === "TimeoutError")) {
         throw new Error(`${label} timed out after ${DEFAULT_TIMEOUT_MS / 1000}s.`);
       }
       const message = error instanceof Error ? error.message : String(error);
@@ -242,7 +251,7 @@ async function braveFetch(
 
     const delayMs = retryDelayMs(response, attempt);
     await response.body?.cancel();
-    await waitForRetry(delayMs, signal);
+    await waitForRetry(delayMs, label, signal);
   }
 
   if (!response) throw new Error(`${label} did not return a response.`);
@@ -308,9 +317,10 @@ function validateGoggles(goggles: unknown): void {
   }
 
   for (const value of values) {
-    if (HOSTED_URL_RE.test(value.trim())) {
+    const trimmed = value.trim();
+    if (HOSTED_URL_RE.test(trimmed) && !/[\r\n]/.test(trimmed)) {
       try {
-        new URL(value.trim());
+        new URL(trimmed);
       } catch {
         throw new Error(
           `Invalid hosted Goggles URL "${value}". ` +
@@ -336,8 +346,45 @@ function textContent(result: { content: Array<{ type: string; text?: string }> }
     .join("\n");
 }
 
-function resultIsError(result: unknown): boolean {
-  return typeof result === "object" && result !== null && (result as { isError?: boolean }).isError === true;
+type SearchRenderContext = Parameters<NonNullable<ToolDefinition["renderCall"]>>[2];
+type SearchTheme = Parameters<NonNullable<ToolDefinition["renderCall"]>>[1];
+
+function createSearchRenderers<TArgs>(
+  toolName: string,
+  extractSummary: (args: Partial<TArgs> | undefined) => string,
+) {
+  return {
+    renderCall(
+      args: TArgs,
+      theme: SearchTheme,
+      context: SearchRenderContext,
+    ) {
+      const raw = extractSummary(args);
+      const shown = raw.length > 120 ? `${raw.slice(0, 117)}...` : raw;
+      let text = theme.fg("toolTitle", theme.bold(`${toolName} `)) + theme.fg("accent", shown);
+      if (!context.expanded) {
+        const hint = context.keyHint("app.tools.expand", "to expand");
+        if (hint) text += " " + theme.fg("dim", `(${hint})`);
+      }
+      return new Text(text, 0, 0);
+    },
+    renderResult(
+      result: { content: Array<{ type: string; text?: string }> },
+      { expanded, isPartial }: { expanded: boolean; isPartial: boolean },
+      theme: SearchTheme,
+      context: SearchRenderContext,
+    ) {
+      if (isPartial) return new Text(theme.fg("warning", "Searching..."), 0, 0);
+
+      const output = textContent(result);
+      if (context.isError) {
+        return new Text(theme.fg("error", output || "Search failed"), 0, 0);
+      }
+      if (!expanded) return new Container();
+
+      return new Text(theme.fg("muted", output || "No content"), 0, 0);
+    },
+  };
 }
 
 function formatItem(item: BraveGroundingItem, sources: Record<string, BraveSource>): string {
@@ -514,12 +561,12 @@ export function registerBraveSearchTools(
       country: Type.Optional(Type.String({ description: 'Two-letter country code, such as "us".' })),
       searchLang: Type.Optional(Type.String({ description: 'Language code, such as "en".' })),
       threshold: Type.Optional(
-        StringEnum(["strict", "balanced", "lenient", "disabled"] as const, {
+        stringEnum(["strict", "balanced", "lenient", "disabled"] as const, {
           description: "Relevance threshold for including content.",
         }),
       ),
       safesearch: Type.Optional(
-        StringEnum(["off", "moderate", "strict"] as const, {
+        stringEnum(["off", "moderate", "strict"] as const, {
           description: "Adult content filtering.",
         }),
       ),
@@ -574,24 +621,15 @@ export function registerBraveSearchTools(
       }
       if (poi) sections.push(`Point of interest:\n${formatItem(poi, sources)}`);
 
+      const truncation = truncateToolOutput(sections.join("\n\n"));
       return {
-        content: [{ type: "text", text: sections.join("\n\n") }],
-        details: { query, results: resultCount },
+        content: [{ type: "text", text: truncation.content }],
+        details: { query, results: resultCount, ...(truncation.truncated ? { truncation } : {}) },
       };
     },
-    renderCall(args, theme, context) {
-      const query = args.query.length > 120 ? `${args.query.slice(0, 117)}...` : args.query;
-      let text = theme.fg("toolTitle", theme.bold("web_search ")) + theme.fg("accent", query);
-      if (!context.expanded) text += " " + theme.fg("dim", `(${keyHint("app.tools.expand", "to expand")})`);
-      return new Text(text, 0, 0);
-    },
-    renderResult(result, { expanded, isPartial }, theme) {
-      if (isPartial) return new Text(theme.fg("warning", "Searching..."), 0, 0);
-      if (!expanded) return new Text("", 0, 0);
-
-      const output = textContent(result);
-      return new Text(theme.fg(resultIsError(result) ? "error" : "muted", output || "No content"), 0, 0);
-    },
+    ...createSearchRenderers<{ query?: string }>("web_search", (args) =>
+      typeof args?.query === "string" ? args.query : "",
+    ),
   });
 
   pi.registerTool({
@@ -620,9 +658,9 @@ export function registerBraveSearchTools(
       country: Type.Optional(
         Type.String({ description: 'Two-letter country code, such as "us", or "ALL" for worldwide.' }),
       ),
-      searchLang: Type.Optional(Type.String({ description: "Language for search results, such as \"en\"." })),
+      searchLang: Type.Optional(Type.String({ description: 'Language for search results, such as "en".' })),
       safesearch: Type.Optional(
-        StringEnum(["off", "strict"] as const, {
+        stringEnum(["off", "strict"] as const, {
           description: "Adult content filtering. Image search supports off or strict.",
         }),
       ),
@@ -678,24 +716,15 @@ export function registerBraveSearchTools(
           ? `Image results for "${query}" (searched as "${alteredQuery}"):`
           : `Image results for "${query}":`;
 
+      const truncation = truncateToolOutput(`${heading}\n${results.map(formatImageItem).join("\n")}`);
       return {
-        content: [{ type: "text", text: `${heading}\n${results.map(formatImageItem).join("\n")}` }],
-        details,
+        content: [{ type: "text", text: truncation.content }],
+        details: { ...details, ...(truncation.truncated ? { truncation } : {}) },
       };
     },
-    renderCall(args, theme, context) {
-      const query = args.query.length > 120 ? `${args.query.slice(0, 117)}...` : args.query;
-      let text = theme.fg("toolTitle", theme.bold("image_search ")) + theme.fg("accent", query);
-      if (!context.expanded) text += " " + theme.fg("dim", `(${keyHint("app.tools.expand", "to expand")})`);
-      return new Text(text, 0, 0);
-    },
-    renderResult(result, { expanded, isPartial }, theme) {
-      if (isPartial) return new Text(theme.fg("warning", "Searching..."), 0, 0);
-      if (!expanded) return new Text("", 0, 0);
-
-      const output = textContent(result);
-      return new Text(theme.fg(resultIsError(result) ? "error" : "muted", output || "No content"), 0, 0);
-    },
+    ...createSearchRenderers<{ query?: string }>("image_search", (args) =>
+      typeof args?.query === "string" ? args.query : "",
+    ),
   });
 
   pi.registerTool({
@@ -741,7 +770,7 @@ export function registerBraveSearchTools(
       searchLang: Type.Optional(Type.String({ description: 'Language code, such as "en".' })),
       uiLang: Type.Optional(Type.String({ description: 'UI language, such as "en-US".' })),
       safesearch: Type.Optional(
-        StringEnum(["off", "moderate", "strict"] as const, {
+        stringEnum(["off", "moderate", "strict"] as const, {
           description: "Adult content filtering.",
         }),
       ),
@@ -793,24 +822,15 @@ export function registerBraveSearchTools(
       }
 
       const text = results.map(formatNewsItem).join("\n");
+      const truncation = truncateToolOutput(`News results for "${query}":\n${text}`);
       return {
-        content: [{ type: "text", text: `News results for "${query}":\n${text}` }],
-        details,
+        content: [{ type: "text", text: truncation.content }],
+        details: { ...details, ...(truncation.truncated ? { truncation } : {}) },
       };
     },
-    renderCall(args, theme, context) {
-      const query = args.query.length > 120 ? `${args.query.slice(0, 117)}...` : args.query;
-      let text = theme.fg("toolTitle", theme.bold("news_search ")) + theme.fg("accent", query);
-      if (!context.expanded) text += " " + theme.fg("dim", `(${keyHint("app.tools.expand", "to expand")})`);
-      return new Text(text, 0, 0);
-    },
-    renderResult(result, { expanded, isPartial }, theme) {
-      if (isPartial) return new Text(theme.fg("warning", "Searching..."), 0, 0);
-      if (!expanded) return new Text("", 0, 0);
-
-      const output = textContent(result);
-      return new Text(theme.fg(resultIsError(result) ? "error" : "muted", output || "No content"), 0, 0);
-    },
+    ...createSearchRenderers<{ query?: string }>("news_search", (args) =>
+      typeof args?.query === "string" ? args.query : "",
+    ),
   });
 
   pi.registerTool({
@@ -870,12 +890,12 @@ export function registerBraveSearchTools(
       searchLang: Type.Optional(Type.String({ description: 'Language for search results, such as "en".' })),
       uiLang: Type.Optional(Type.String({ description: 'UI language, such as "en-US".' })),
       units: Type.Optional(
-        StringEnum(["metric", "imperial"] as const, {
+        stringEnum(["metric", "imperial"] as const, {
           description: "Units of measurement for distance values.",
         }),
       ),
       safesearch: Type.Optional(
-        StringEnum(["off", "moderate", "strict"] as const, {
+        stringEnum(["off", "moderate", "strict"] as const, {
           description: "Safe search level.",
         }),
       ),
@@ -968,29 +988,20 @@ export function registerBraveSearchTools(
       if (query) headingParts.push(`matching "${query}"`);
       if (data.location?.name) headingParts.push(`near ${data.location.name}`);
 
+      const truncation = truncateToolOutput(`${headingParts.join(" ")}:\n${sections.join("\n\n")}`);
       return {
-        content: [{ type: "text", text: `${headingParts.join(" ")}:\n${sections.join("\n\n")}` }],
-        details: { query: label, results: total },
+        content: [{ type: "text", text: truncation.content }],
+        details: { query: label, results: total, ...(truncation.truncated ? { truncation } : {}) },
       };
     },
-    renderCall(args, theme, context) {
-      const raw =
-        args.query ??
-        args.location ??
-        (args.latitude !== undefined && args.longitude !== undefined
+    ...createSearchRenderers<{ query?: string; location?: string; latitude?: number; longitude?: number }>(
+      "place_search",
+      (args) =>
+        (typeof args?.query === "string" && args.query) ||
+        (typeof args?.location === "string" && args.location) ||
+        (args?.latitude !== undefined && args?.longitude !== undefined
           ? `${args.latitude}, ${args.longitude}`
-          : "");
-      const shown = raw.length > 120 ? `${raw.slice(0, 117)}...` : raw;
-      let text = theme.fg("toolTitle", theme.bold("place_search ")) + theme.fg("accent", shown);
-      if (!context.expanded) text += " " + theme.fg("dim", `(${keyHint("app.tools.expand", "to expand")})`);
-      return new Text(text, 0, 0);
-    },
-    renderResult(result, { expanded, isPartial }, theme) {
-      if (isPartial) return new Text(theme.fg("warning", "Searching..."), 0, 0);
-      if (!expanded) return new Text("", 0, 0);
-
-      const output = textContent(result);
-      return new Text(theme.fg(resultIsError(result) ? "error" : "muted", output || "No content"), 0, 0);
-    },
+          : ""),
+    ),
   });
 }

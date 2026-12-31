@@ -23,6 +23,7 @@ describe("page retrieval", () => {
 
     await expect(fetcher.fetch({ url: "https://example.com/start" })).resolves.toMatchObject({
       url: "https://example.com/guide",
+      status: 200,
       text: "Guide",
       redirects: 1,
     });
@@ -77,13 +78,56 @@ describe("page retrieval", () => {
     await expect(fetcher.fetch({ url: "https://example.com/" })).rejects.toThrow("response body");
   });
 
-  test("rejects an invalid declared body length", async () => {
+  test.each(["not-a-number", "-1", "1.5"])("rejects an invalid declared body length %s", async (length) => {
     const fetcher = createWebFetcher({
       checkBlocklist: () => undefined,
-      request: async () => response(200, { "content-length": "not-a-number", "content-type": "text/plain" }, "text"),
+      request: async () => response(200, { "content-length": length, "content-type": "text/plain" }, "text"),
     });
 
     await expect(fetcher.fetch({ url: "https://example.com/" })).rejects.toThrow("response body");
+  });
+
+  test("rejects unsupported content type before reading the response stream", async () => {
+    let readStarted = false;
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        readStarted = true;
+        controller.enqueue(new Uint8Array(1024));
+        controller.close();
+      },
+    }, { highWaterMark: 0 });
+    const fetcher = createWebFetcher({
+      checkBlocklist: () => undefined,
+      request: async () => ({
+        status: 200,
+        headers: new Headers({ "content-type": "application/pdf" }),
+        body,
+      }),
+    });
+
+    await expect(fetcher.fetch({ url: "https://example.com/file.pdf" })).rejects.toThrow("content type");
+    expect(readStarted).toBe(false);
+  });
+
+  test("enforces the redirect limit", async () => {
+    const fetcher = createWebFetcher({
+      checkBlocklist: () => undefined,
+      request: async (url) => response(302, { location: `${url.pathname}x` }, ""),
+    });
+
+    await expect(fetcher.fetch({ url: "https://example.com/a" })).rejects.toThrow("redirect limit");
+  });
+
+  test("returns the HTTP status code for non-2xx responses", async () => {
+    const fetcher = createWebFetcher({
+      checkBlocklist: () => undefined,
+      request: async () => response(404, { "content-type": "text/plain" }, "Not found"),
+    });
+
+    await expect(fetcher.fetch({ url: "https://example.com/missing" })).resolves.toMatchObject({
+      status: 404,
+      text: "Not found",
+    });
   });
 
   test("returns a cache warning without a blocklist cache", async () => {
@@ -108,7 +152,7 @@ describe("validated DNS lookup", () => {
     };
 
     await new Promise<void>((resolve, reject) => {
-      lookup("example.com", {}, (error, addresses) => {
+      lookup("example.com", { all: true }, (error, addresses) => {
         try {
           callback(error, addresses);
           resolve();
@@ -117,5 +161,31 @@ describe("validated DNS lookup", () => {
         }
       });
     });
+  });
+
+  test("returns a single address and family when options.all is falsy and an array when options.all is true", async () => {
+    const lookup = createValidatedLookup(async () => [
+      { address: "1.1.1.1", family: 4 },
+      { address: "2606:4700:4700::1111", family: 6 },
+    ]);
+
+    const single = await new Promise<{ address: unknown; family: unknown }>((resolve, reject) => {
+      lookup("example.com", {}, (error, address, family) => {
+        if (error) reject(error);
+        else resolve({ address, family });
+      });
+    });
+    expect(single).toEqual({ address: "1.1.1.1", family: 4 });
+
+    const all = await new Promise<unknown>((resolve, reject) => {
+      lookup("example.com", { all: true }, (error, addresses) => {
+        if (error) reject(error);
+        else resolve(addresses);
+      });
+    });
+    expect(all).toEqual([
+      { address: "1.1.1.1", family: 4 },
+      { address: "2606:4700:4700::1111", family: 6 },
+    ]);
   });
 });

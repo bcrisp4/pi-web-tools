@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { extractDocumentText } from "../html.js";
+import { assertSupportedContentType, extractDocumentText } from "../html.js";
 import { WebPolicyError } from "../policy.js";
 
 describe("document extraction", () => {
@@ -24,13 +24,24 @@ describe("document extraction", () => {
       .toBe("# Guide\n\nUseful **text**.");
   });
 
-  test("accepts JSON with a charset", () => {
-    expect(extractDocumentText("application/json; charset=utf-8", '{"rate":0.78}'))
-      .toBe('{"rate":0.78}');
+  test("accepts JSON with a charset and preserves internal string whitespace", () => {
+    expect(extractDocumentText("application/json; charset=utf-8", '{\n  "msg": "hello   world"\n}'))
+      .toBe('{\n  "msg": "hello   world"\n}');
   });
 
-  test.each(["application/pdf", "image/png", "application/octet-stream", ""]) 
+  test("preserves indentation in Markdown lists and code blocks", () => {
+    const md = "- item\n  - nested\n\n```py\ndef f():\n    return 1\n```\n";
+    expect(extractDocumentText("text/markdown; charset=utf-8", md)).toBe(md.trim());
+  });
+
+  test("preserves line breaks for <br> and separates HTML table cells", () => {
+    const html = "<body><main><p>Line 1<br>Line 2</p><table><tr><th>Name</th><th>Age</th></tr><tr><td>Alice</td><td>30</td></tr></table></main></body>";
+    expect(extractDocumentText("text/html", html)).toBe("Line 1\nLine 2\n\nName Age\nAlice 30");
+  });
+
+  test.each(["application/pdf", "image/png", "application/octet-stream", ""])
   ("rejects unsupported content type %s", (contentType) => {
+    expect(() => assertSupportedContentType(contentType)).toThrow(WebPolicyError);
     expect(() => extractDocumentText(contentType, "body")).toThrow(WebPolicyError);
   });
 });

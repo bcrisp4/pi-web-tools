@@ -1,7 +1,7 @@
 import { promises as dns } from "node:dns";
 import type { LookupFunction } from "node:net";
 import { Agent, fetch as undiciFetch } from "undici";
-import { extractDocumentText } from "./html.js";
+import { assertSupportedContentType, extractDocumentText } from "./html.js";
 import {
   assertPublicAddresses,
   type DnsAddress,
@@ -26,6 +26,7 @@ export interface HttpResponse {
 
 export interface WebFetchResult {
   url: string;
+  status: number;
   contentType: string;
   text: string;
   redirects: number;
@@ -70,16 +71,19 @@ export function createWebFetcher(dependencies: WebFetcherDependencies): WebFetch
             continue;
           }
 
+          const contentType = response.headers.get("content-type") || "";
+          assertSupportedContentType(contentType);
+
           const contentLength = response.headers.get("content-length");
           if (contentLength && isBodyTooLarge(contentLength)) {
             throw new WebPolicyError("response body", "content length exceeds limit");
           }
 
-          const contentType = response.headers.get("content-type") || "";
-          const text = extractDocumentText(contentType, await readBody(response.body));
+          const text = extractDocumentText(contentType, await readLimitedBody(response.body, MAX_BODY_BYTES));
           const warning = dependencies.cacheWarning?.();
           return {
             url: url.href,
+            status: response.status,
             contentType,
             text,
             redirects,
@@ -94,13 +98,17 @@ export function createWebFetcher(dependencies: WebFetcherDependencies): WebFetch
 }
 
 export function createValidatedLookup(resolver: DnsResolver = resolveDnsAddresses): LookupFunction {
-  return (hostname, _options, callback) => {
+  return (hostname, options, callback) => {
     void resolver(hostname, { all: true, verbatim: true }).then(
       (results) => {
         try {
           const records = results.map(toDnsAddress);
           assertPublicAddresses(records);
-          callback(null, records);
+          if (options?.all) {
+            callback(null, records);
+          } else {
+            callback(null, records[0].address, records[0].family);
+          }
         } catch (error) {
           callback(toErrnoError(error), undefined as never);
         }
@@ -143,7 +151,7 @@ export function createPinnedRequest(): WebFetcherDependencies["request"] {
         body,
         dispose: async () => {
           await body.cancel().catch(() => undefined);
-          await agent.close();
+          await agent.destroy();
         },
       };
     } catch (error) {
@@ -151,6 +159,41 @@ export function createPinnedRequest(): WebFetcherDependencies["request"] {
       throw error;
     }
   };
+}
+
+export async function readLimitedBody(body: HttpResponse["body"], maxBytes: number): Promise<string> {
+  if (body instanceof Uint8Array) {
+    if (body.byteLength > maxBytes) {
+      throw new WebPolicyError("response body", "body exceeds limit");
+    }
+    return new TextDecoder().decode(body);
+  }
+
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > maxBytes) {
+        throw new WebPolicyError("response body", "body exceeds limit");
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  const bytes = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(bytes);
 }
 
 async function resolveDnsAddresses(hostname: string): Promise<DnsAddress[]> {
@@ -170,44 +213,11 @@ function assertAllowed(url: URL, checkBlocklist: WebFetcherDependencies["checkBl
   if (match) throw new WebPolicyError("threat blocklist", match);
 }
 
-async function readBody(body: HttpResponse["body"]): Promise<string> {
-  if (body instanceof Uint8Array) {
-    if (body.byteLength > MAX_BODY_BYTES) {
-      throw new WebPolicyError("response body", "body exceeds limit");
-    }
-    return new TextDecoder().decode(body);
-  }
-
-  const reader = body.getReader();
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      size += value.byteLength;
-      if (size > MAX_BODY_BYTES) {
-        throw new WebPolicyError("response body", "body exceeds limit");
-      }
-      chunks.push(value);
-    }
-  } finally {
-    reader.releaseLock();
-  }
-
-  const bytes = new Uint8Array(size);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return new TextDecoder().decode(bytes);
-}
-
 function isBodyTooLarge(contentLength: string): boolean {
-  const size = Number(contentLength);
-  return !Number.isFinite(size) || size > MAX_BODY_BYTES;
+  const trimmed = contentLength.trim();
+  if (!/^\d+$/.test(trimmed)) return true;
+  const size = Number(trimmed);
+  return !Number.isSafeInteger(size) || size > MAX_BODY_BYTES;
 }
 
 function copyHeaders(source: { forEach(callback: (value: string, name: string) => void): void }): Headers {

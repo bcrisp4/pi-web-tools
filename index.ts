@@ -1,12 +1,6 @@
-import { mkdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import {
-  DEFAULT_MAX_BYTES,
-  DEFAULT_MAX_LINES,
-  truncateHead,
-  type ExtensionAPI,
-} from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { Agent, fetch as undiciFetch } from "undici";
 import {
@@ -15,14 +9,15 @@ import {
   type BlocklistSource,
   type BlocklistStatus,
 } from "./blocklist.js";
-import { createPinnedRequest, createWebFetcher, type WebFetcher } from "./fetch.js";
+import { createPinnedRequest, createWebFetcher, readLimitedBody, type WebFetcher } from "./fetch.js";
 import { registerBraveSearchTools } from "./search.js";
+import { truncateToolOutput } from "./truncate.js";
 
 const STATE_DIR = join(homedir(), ".pi", "agent", "state", "web-tools");
 const SOURCE_MAX_BYTES = 20 * 1024 * 1024;
 const SOURCE_TIMEOUT_MS = 30_000;
 const CACHE_UNAVAILABLE_WARNING = "Threat blocklist cache is unavailable.";
-const TRUNCATION_MARKER = "[output truncated]";
+const CACHE_STALE_WARNING = "Threat blocklist cache is stale.";
 
 interface BlocklistStoreDependency {
   check(hostname: string): string | undefined;
@@ -35,6 +30,7 @@ export interface WebToolsDependencies {
   fetcher?: {
     fetch(input: { url: string }, signal?: AbortSignal): Promise<{
       url: string;
+      status?: number;
       contentType: string;
       text: string;
       redirects: number;
@@ -54,7 +50,8 @@ export function registerWebTools(
   pi.registerTool({
     name: "web_fetch",
     label: "web_fetch",
-    description: "Retrieve static public HTML, plain text, Markdown, or JSON. This tool blocks local targets and known malicious domains.",
+    description:
+      "Retrieve static public HTML, plain text, Markdown, or JSON. This tool blocks local targets and known malicious domains.",
     promptSnippet: "Fetch public web pages as safe extracted text",
     promptGuidelines: [
       "Use web_fetch for a specific public web page after the user provides its URL or web_search returns it.",
@@ -68,14 +65,15 @@ export function registerWebTools(
       try {
         const status = await store.ensureCurrent(signal);
         refreshWarning = cacheWarning(status);
-      } catch {
+      } catch (error) {
+        if (signal?.aborted) throw error;
         refreshWarning = await warningAfterRefreshFailure(store);
       }
 
       const page = await fetcher.fetch({ url }, signal);
       const warning = page.warning ?? refreshWarning;
       const output = formatFetchResult(page, warning);
-      const truncation = truncateFetchResult(output);
+      const truncation = truncateToolOutput(output);
 
       return {
         content: [{ type: "text" as const, text: truncation.content }],
@@ -89,16 +87,26 @@ export function registerWebTools(
   pi.registerCommand("web-tools-refresh", {
     description: "Refresh the web tools threat blocklist cache",
     handler: async (_args, ctx) => {
-      const status = await store.refresh();
-      ctx.ui.notify(formatRefreshStatus(status), "info");
+      try {
+        const status = await store.refresh();
+        ctx.ui.notify(formatRefreshStatus(status), "info");
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        ctx.ui.notify(`Web tools blocklist refresh failed: ${message}`, "error");
+      }
     },
   });
 
   pi.registerCommand("web-tools-status", {
     description: "Show web tools threat blocklist cache status",
     handler: async (_args, ctx) => {
-      const status = await store.status();
-      ctx.ui.notify(formatCacheStatus(status), "info");
+      try {
+        const status = await store.status();
+        ctx.ui.notify(formatCacheStatus(status), "info");
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        ctx.ui.notify(`Web tools blocklist status failed: ${message}`, "error");
+      }
     },
   });
 }
@@ -123,7 +131,6 @@ async function loadThreatFeed(source: BlocklistSource, url: string, signal?: Abo
   const fixedUrl = BLOCKLIST_SOURCES[source];
   if (url !== fixedUrl) throw new Error("unexpected threat feed URL");
 
-  await mkdir(STATE_DIR, { recursive: true });
   const agent = new Agent({ maxResponseSize: SOURCE_MAX_BYTES });
   const deadline = AbortSignal.timeout(SOURCE_TIMEOUT_MS);
   const requestSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
@@ -136,109 +143,50 @@ async function loadThreatFeed(source: BlocklistSource, url: string, signal?: Abo
       dispatcher: agent,
       signal: requestSignal,
     });
-    if (!response.ok) throw new Error(`threat feed request failed: ${response.status}`);
-    return await response.text();
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new Error(`threat feed request failed: ${response.status}`);
+    }
+    if (!response.body) throw new Error("threat feed response has no body");
+    return await readLimitedBody(response.body as ReadableStream<Uint8Array>, SOURCE_MAX_BYTES);
   } finally {
-    await agent.close();
+    await agent.destroy();
   }
 }
 
-async function warningAfterRefreshFailure(store: BlocklistStoreDependency): Promise<string | undefined> {
+async function warningAfterRefreshFailure(store: BlocklistStoreDependency): Promise<string> {
   try {
-    return cacheWarning(await store.status());
+    const status = await store.status();
+    if (status.cacheError || !hasDomains(status)) return CACHE_UNAVAILABLE_WARNING;
+    return CACHE_STALE_WARNING;
   } catch {
     return CACHE_UNAVAILABLE_WARNING;
   }
 }
 
 function cacheWarning(status: BlocklistStatus): string | undefined {
-  if (status.cacheError || domainCount(status) === 0) return CACHE_UNAVAILABLE_WARNING;
+  if (status.cacheError || !hasDomains(status)) return CACHE_UNAVAILABLE_WARNING;
   if (Object.values(status.sources).some((source) => source.error)) {
-    return "Threat blocklist cache is stale.";
+    return CACHE_STALE_WARNING;
   }
   return undefined;
 }
 
-function truncateFetchResult(output: string) {
-  const truncation = truncateHead(output, {
-    maxBytes: DEFAULT_MAX_BYTES,
-    maxLines: DEFAULT_MAX_LINES,
-  });
-  if (!truncation.truncated) return truncation;
-
-  const contentLimit = {
-    maxBytes: DEFAULT_MAX_BYTES - Buffer.byteLength(TRUNCATION_MARKER, "utf8") - 1,
-    maxLines: DEFAULT_MAX_LINES - 1,
-  };
-
-  let content: string;
-  if (truncation.firstLineExceedsLimit) {
-    // truncateHead cannot keep a leading prefix when the first line alone
-    // exceeds the byte limit. Truncate that line by hand so the caller still
-    // sees the start of the output instead of an empty body.
-    const firstLine = output.split("\n", 1)[0] ?? "";
-    const prefix = truncateStringToBytes(firstLine, contentLimit.maxBytes);
-    content = prefix ? `${prefix}\n${TRUNCATION_MARKER}` : TRUNCATION_MARKER;
-  } else {
-    const reserved = truncateHead(output, contentLimit);
-    if (reserved.firstLineExceedsLimit) {
-      // The first line fits the full byte budget but not the smaller
-      // budget reserved for the truncation marker. truncateHead() reports
-      // this by returning empty content, which would otherwise drop the
-      // leading prefix entirely. Truncate the first line by hand instead.
-      const firstLine = output.split("\n", 1)[0] ?? "";
-      const prefix = truncateStringToBytes(firstLine, contentLimit.maxBytes);
-      content = prefix ? `${prefix}\n${TRUNCATION_MARKER}` : TRUNCATION_MARKER;
-    } else {
-      content = reserved.content ? `${reserved.content}\n${TRUNCATION_MARKER}` : TRUNCATION_MARKER;
-    }
-  }
-
-  const outputLines = content.split("\n").length;
-
-  return {
-    ...truncation,
-    content,
-    outputLines,
-    outputBytes: Buffer.byteLength(content, "utf8"),
-  };
-}
-
-function truncateStringToBytes(text: string, maxBytes: number): string {
-  if (maxBytes <= 0) return "";
-
-  let bytes = 0;
-  let end = 0;
-
-  for (let i = 0; i < text.length; ) {
-    const codePoint = text.codePointAt(i);
-    if (codePoint === undefined) break;
-    const char = String.fromCodePoint(codePoint);
-    const charBytes = Buffer.byteLength(char, "utf8");
-
-    if (bytes + charBytes > maxBytes) break;
-
-    bytes += charBytes;
-    i += char.length;
-    end = i;
-  }
-
-  return text.slice(0, end);
+function hasDomains(status: BlocklistStatus): boolean {
+  return Object.values(status.sources).some((source) => source.domains.length > 0);
 }
 
 function formatFetchResult(
-  page: { url: string; contentType: string; text: string; redirects: number },
+  page: { url: string; status?: number; contentType: string; text: string; redirects: number },
   warning: string | undefined,
 ): string {
-  const parts = [
-    `Fetched: ${page.url}`,
-    `Content-Type: ${page.contentType}`,
-    `Redirects: ${page.redirects}`,
-    "",
-    page.text,
-  ];
-  if (warning) parts.push("", `Warning: ${warning}`);
-  return parts.join("\n");
+  const header = [`Fetched: ${page.url}`];
+  if (page.status !== undefined) header.push(`Status: ${page.status}`);
+  header.push(`Content-Type: ${page.contentType}`, `Redirects: ${page.redirects}`);
+  // Place warnings in the header before page text so head-truncation of large
+  // pages cannot silently drop security notices.
+  if (warning) header.push(`Warning: ${warning}`);
+  return [...header, "", page.text].join("\n");
 }
 
 function formatRefreshStatus(status: BlocklistStatus): string {
@@ -247,12 +195,13 @@ function formatRefreshStatus(status: BlocklistStatus): string {
 
 function formatCacheStatus(status: BlocklistStatus): string {
   const age = status.refreshedAt ? `${Math.max(0, Date.now() - status.refreshedAt)} ms` : "unavailable";
-  return [
+  const lines = [
     "Web tools blocklist status",
     `Cache age: ${age}`,
     `Total domains: ${domainCount(status)}`,
-    ...formatSourceStatus(status),
-  ].join("\n");
+  ];
+  if (status.cacheError) lines.push(`Cache error: ${status.cacheError}`);
+  return [...lines, ...formatSourceStatus(status)].join("\n");
 }
 
 function formatSourceStatus(status: BlocklistStatus): string[] {

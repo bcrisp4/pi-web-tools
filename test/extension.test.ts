@@ -1,15 +1,20 @@
+import { mkdtempSync } from "node:fs";
 import { rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES } from "@earendil-works/pi-coding-agent";
 import { afterEach, expect, test, vi } from "vitest";
 
 const { testHome, undiciFetch } = vi.hoisted(() => ({
-  testHome: "/tmp/pi-web-tools-extension-test",
+  testHome: { value: "" },
   undiciFetch: vi.fn(),
 }));
 
+testHome.value = mkdtempSync(join(tmpdir(), "pi-web-tools-ext-"));
+
 vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();
-  return { ...actual, homedir: () => testHome };
+  return { ...actual, homedir: () => testHome.value };
 });
 
 vi.mock("undici", async (importOriginal) => {
@@ -22,7 +27,8 @@ import type { BlocklistStatus } from "../blocklist.js";
 
 afterEach(async () => {
   vi.useRealTimers();
-  await rm(testHome, { recursive: true, force: true });
+  undiciFetch.mockReset();
+  await rm(testHome.value, { recursive: true, force: true });
 });
 
 const currentStatus: BlocklistStatus = {
@@ -141,11 +147,12 @@ test("web_fetch warns when blocklist refresh fails and the cached status is unav
   expect(result.content[0].text).toContain("Warning: Threat blocklist cache is unavailable.");
 });
 
-test("web_fetch omits the warning when a refresh rejection leaves a valid cached status", async () => {
+test("web_fetch warns that the cache is stale when a refresh rejection leaves a valid cached status", async () => {
   const blocklistStore = store();
   blocklistStore.ensureCurrent.mockRejectedValue(new Error("source unavailable"));
   const fetch = vi.fn(async () => ({
     url: "https://example.com/",
+    status: 200,
     contentType: "text/plain",
     text: "Page text",
     redirects: 0,
@@ -153,7 +160,85 @@ test("web_fetch omits the warning when a refresh rejection leaves a valid cached
   const { tools } = registerWithCommands({ store: blocklistStore, fetcher: { fetch } });
 
   const result = await tools[0].execute("call", { url: "https://example.com/" });
-  expect(result.content[0].text).not.toContain("Warning:");
+  expect(result.content[0].text).toContain("Warning: Threat blocklist cache is stale.");
+});
+
+test("web_fetch preserves cache warnings even when page text is truncated", async () => {
+  const staleStatus: BlocklistStatus = {
+    version: 1,
+    refreshedAt: Date.now(),
+    sources: {
+      urlhaus: { domains: ["urlhaus.example"], error: "410" },
+      certPolska: { domains: [] },
+      openPhish: { domains: [] },
+    },
+  };
+  const { tools } = registerWithCommands({
+    store: store(staleStatus),
+    fetcher: {
+      fetch: async () => ({
+        url: "https://example.com/",
+        status: 200,
+        contentType: "text/plain",
+        text: "line\n".repeat(3000),
+        redirects: 0,
+      }),
+    },
+  });
+
+  const result = await tools[0].execute("call", { url: "https://example.com/" });
+  expect(result.content[0].text).toContain("Warning: Threat blocklist cache is stale.");
+  expect(result.content[0].text).toContain("[output truncated]");
+});
+
+test("web_fetch surfaces HTTP status codes in formatted output", async () => {
+  const { tools } = registerWithCommands({
+    store: store(),
+    fetcher: {
+      fetch: async () => ({
+        url: "https://example.com/missing",
+        status: 404,
+        contentType: "text/plain",
+        text: "Not Found",
+        redirects: 0,
+      }),
+    },
+  });
+
+  const result = await tools[0].execute("call", { url: "https://example.com/missing" });
+  expect(result.content[0].text).toContain("Status: 404");
+});
+
+test("web_fetch rethrows immediately when aborted during blocklist refresh", async () => {
+  const controller = new AbortController();
+  const blocklistStore = store();
+  blocklistStore.ensureCurrent.mockImplementation(async () => {
+    controller.abort();
+    throw new DOMException("Aborted", "AbortError");
+  });
+  const fetch = vi.fn();
+  const { tools } = registerWithCommands({ store: blocklistStore, fetcher: { fetch } });
+
+  await expect(tools[0].execute("call", { url: "https://example.com/" }, controller.signal))
+    .rejects.toThrow("Aborted");
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+test("web-tools-status displays cacheError when cache is corrupt", async () => {
+  const corruptStatus: BlocklistStatus = {
+    version: 1,
+    sources: {
+      urlhaus: { domains: [] },
+      certPolska: { domains: [] },
+      openPhish: { domains: [] },
+    },
+    cacheError: "corrupt cache file",
+  };
+  const { commands } = registerWithCommands({ store: store(corruptStatus) });
+  const notify = vi.fn();
+
+  await commands.get("web-tools-status")!.handler([], { ui: { notify } });
+  expect(notify.mock.calls[0][0]).toContain("Cache error: corrupt cache file");
 });
 
 test("commands report source counts and errors, cache age, and unique domains", async () => {
@@ -186,7 +271,15 @@ test("commands report source counts and errors, cache age, and unique domains", 
 });
 
 test("threat feed requests reject redirects", async () => {
-  undiciFetch.mockResolvedValue({ ok: true, text: async () => "malware.example\n" });
+  undiciFetch.mockImplementation(async () => ({
+    ok: true,
+    body: new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode("malware.com\n"));
+        controller.close();
+      },
+    }),
+  }));
   const { commands } = registerWithCommands(undefined);
 
   await commands.get("web-tools-refresh")!.handler([], { ui: { notify: vi.fn() } });

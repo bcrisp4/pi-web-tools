@@ -1,7 +1,25 @@
-import { mkdtemp, readdir, readFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile as realWriteFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { describe, expect, test, vi } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
+
+const tempDirs: string[] = [];
+
+async function makeTempDir(): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), "web-tools-"));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(async () => {
+  failRename.value = false;
+  failWriteFile.value = false;
+  failTmpSync.value = false;
+  failDirSync.value = false;
+  while (tempDirs.length > 0) {
+    await rm(tempDirs.pop()!, { recursive: true, force: true });
+  }
+});
 
 const { renameSpy, openSpy, failRename, failWriteFile, failTmpSync, failDirSync } = vi.hoisted(() => ({
   renameSpy: vi.fn(),
@@ -52,7 +70,12 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   };
 });
 
-import { BLOCKLIST_SOURCES, BlocklistStore, parseFeedDomains } from "../blocklist.js";
+import {
+  BLOCKLIST_FAILURE_COOLDOWN_MS,
+  BLOCKLIST_SOURCES,
+  BlocklistStore,
+  parseFeedDomains,
+} from "../blocklist.js";
 
 
 test("uses the direct OpenPhish Community Feed URL", () => {
@@ -66,7 +89,7 @@ test("parses host, domain, and URL feed records", () => {
 });
 
 test("blocks a listed domain and its subdomains", async () => {
-  const stateDir = await mkdtemp(join(tmpdir(), "web-tools-"));
+  const stateDir = await makeTempDir();
   const store = new BlocklistStore(stateDir, async () => "evil.com\n", () => Date.now());
   await store.ensureCurrent();
 
@@ -76,7 +99,7 @@ test("blocks a listed domain and its subdomains", async () => {
 });
 
 test("retains the prior source data when a refresh fails", async () => {
-  const stateDir = await mkdtemp(join(tmpdir(), "web-tools-"));
+  const stateDir = await makeTempDir();
   let fail = false;
   const store = new BlocklistStore(
     stateDir,
@@ -95,7 +118,7 @@ test("retains the prior source data when a refresh fails", async () => {
 });
 
 test("writes valid cache JSON through an atomic replacement", async () => {
-  const stateDir = await mkdtemp(join(tmpdir(), "web-tools-"));
+  const stateDir = await makeTempDir();
   const store = new BlocklistStore(stateDir, async () => "evil.com\n", () => Date.now());
   await store.ensureCurrent();
 
@@ -112,7 +135,7 @@ test("stores exact normalized hostname for absolute URL feed records", () => {
 });
 
 test("retains prior updatedAt timestamp when a source refresh fails", async () => {
-  const stateDir = await mkdtemp(join(tmpdir(), "web-tools-"));
+  const stateDir = await makeTempDir();
   let fail = false;
   let time = 1000;
   const store = new BlocklistStore(
@@ -136,7 +159,7 @@ test("retains prior updatedAt timestamp when a source refresh fails", async () =
 });
 
 test("does not write cache when all sources fail in a refresh", async () => {
-  const stateDir = await mkdtemp(join(tmpdir(), "web-tools-"));
+  const stateDir = await makeTempDir();
   const store = new BlocklistStore(
     stateDir,
     async () => { throw new Error("all sources down"); },
@@ -148,7 +171,7 @@ test("does not write cache when all sources fail in a refresh", async () => {
 });
 
 test("preserves corrupt cache file and exposes error state", async () => {
-  const stateDir = await mkdtemp(join(tmpdir(), "web-tools-"));
+  const stateDir = await makeTempDir();
   const cachePath = join(stateDir, "blocklist.json");
   const corruptContent = "{invalid json}";
   await import("node:fs/promises").then(fs => fs.writeFile(cachePath, corruptContent, "utf8"));
@@ -167,7 +190,7 @@ test("stores exact normalized hostname for hosts-file and one-domain records", (
 });
 
 test("check() supports listed parent domain plus subdomains", async () => {
-  const stateDir = await mkdtemp(join(tmpdir(), "web-tools-"));
+  const stateDir = await makeTempDir();
   const store = new BlocklistStore(
     stateDir,
     async () => "phishing.com\n",
@@ -181,7 +204,7 @@ test("check() supports listed parent domain plus subdomains", async () => {
 });
 
 test("retains a prior source when a successful feed is empty", async () => {
-  const stateDir = await mkdtemp(join(tmpdir(), "web-tools-"));
+  const stateDir = await makeTempDir();
   let feed = "evil.com\n";
   const store = new BlocklistStore(stateDir, async () => feed, () => Date.now());
   await store.ensureCurrent();
@@ -194,7 +217,7 @@ test("retains a prior source when a successful feed is empty", async () => {
 });
 
 test("clears a corrupt cache error after a valid refresh", async () => {
-  const stateDir = await mkdtemp(join(tmpdir(), "web-tools-"));
+  const stateDir = await makeTempDir();
   await import("node:fs/promises").then((fs) =>
     fs.writeFile(join(stateDir, "blocklist.json"), "{invalid json}", "utf8"),
   );
@@ -208,7 +231,7 @@ test("clears a corrupt cache error after a valid refresh", async () => {
 
 test("creates the cache temporary file in the state directory", async () => {
   renameSpy.mockClear();
-  const stateDir = await mkdtemp(join(tmpdir(), "web-tools-"));
+  const stateDir = await makeTempDir();
   const store = new BlocklistStore(stateDir, async () => "evil.com\n", () => Date.now());
 
   await store.ensureCurrent();
@@ -221,7 +244,7 @@ test("creates the cache temporary file in the state directory", async () => {
 test("fsyncs the state directory after the cache rename", async () => {
   openSpy.mockClear();
   renameSpy.mockClear();
-  const stateDir = await mkdtemp(join(tmpdir(), "web-tools-"));
+  const stateDir = await makeTempDir();
   const store = new BlocklistStore(stateDir, async () => "evil.com\n", () => Date.now());
 
   await store.ensureCurrent();
@@ -235,7 +258,7 @@ test("fsyncs the state directory after the cache rename", async () => {
 
 test("retains the old status and domain set when the cache write fails", async () => {
   failRename.value = false;
-  const stateDir = await mkdtemp(join(tmpdir(), "web-tools-"));
+  const stateDir = await makeTempDir();
   let feed = "evil.com\n";
   const store = new BlocklistStore(stateDir, async () => feed, () => Date.now());
   await store.ensureCurrent();
@@ -256,7 +279,7 @@ test("removes the temporary cache file when rename fails", async () => {
   failWriteFile.value = false;
   failTmpSync.value = false;
   failDirSync.value = false;
-  const stateDir = await mkdtemp(join(tmpdir(), "web-tools-"));
+  const stateDir = await makeTempDir();
   const store = new BlocklistStore(stateDir, async () => "evil.com\n", () => Date.now());
 
   failRename.value = true;
@@ -272,7 +295,7 @@ test("removes the temporary cache file when the temp file fsync fails", async ()
   failWriteFile.value = false;
   failTmpSync.value = false;
   failDirSync.value = false;
-  const stateDir = await mkdtemp(join(tmpdir(), "web-tools-"));
+  const stateDir = await makeTempDir();
   const store = new BlocklistStore(stateDir, async () => "evil.com\n", () => Date.now());
 
   failTmpSync.value = true;
@@ -288,7 +311,7 @@ test("removes the temporary cache file when writeFile fails", async () => {
   failWriteFile.value = false;
   failTmpSync.value = false;
   failDirSync.value = false;
-  const stateDir = await mkdtemp(join(tmpdir(), "web-tools-"));
+  const stateDir = await makeTempDir();
   const store = new BlocklistStore(stateDir, async () => "evil.com\n", () => Date.now());
 
   failWriteFile.value = true;
@@ -304,7 +327,7 @@ test("does not delete the completed cache file when the directory fsync fails af
   failWriteFile.value = false;
   failTmpSync.value = false;
   failDirSync.value = false;
-  const stateDir = await mkdtemp(join(tmpdir(), "web-tools-"));
+  const stateDir = await makeTempDir();
   const store = new BlocklistStore(stateDir, async () => "evil.com\n", () => Date.now());
 
   failDirSync.value = true;
@@ -319,7 +342,7 @@ test("does not delete the completed cache file when the directory fsync fails af
 });
 
 test("deduplicates concurrent refreshes", async () => {
-  const stateDir = await mkdtemp(join(tmpdir(), "web-tools-"));
+  const stateDir = await makeTempDir();
   let release: (value: string) => void;
   const feed = new Promise<string>((resolve) => {
     release = resolve;
@@ -333,4 +356,85 @@ test("deduplicates concurrent refreshes", async () => {
   await Promise.all([first, second]);
 
   expect(loadFeed).toHaveBeenCalledTimes(3);
+});
+
+test("parses tab-separated hosts, multiple hosts per line, and inline comments while ignoring bare public suffixes", () => {
+  const parsed = parseFeedDomains([
+    "127.0.0.1\tmalware.com",
+    "0.0.0.0 first.com second.com # trailing comment",
+    "phish.com # inline comment",
+    "com",
+    "co.uk",
+    "https://login.bad.com/path#frag",
+  ].join("\n"));
+
+  expect(parsed).toEqual(new Set([
+    "malware.com",
+    "first.com",
+    "second.com",
+    "phish.com",
+    "login.bad.com",
+  ]));
+});
+
+test("treats a structurally invalid cache JSON file as corrupt instead of throwing", async () => {
+  const stateDir = await makeTempDir();
+  const cachePath = join(stateDir, "blocklist.json");
+  await realWriteFile(cachePath, JSON.stringify({ version: 1, sources: {} }), "utf8");
+
+  const store = new BlocklistStore(stateDir, async () => "evil.com\n", () => Date.now());
+  const status = await store.status();
+
+  expect(status.cacheError).toBe("corrupt cache file");
+  expect(status.sources.urlhaus.domains).toEqual([]);
+  expect(status.sources.certPolska.domains).toEqual([]);
+  expect(status.sources.openPhish.domains).toEqual([]);
+});
+
+test("does not advance refreshedAt when all sources fail and retries after cooldown", async () => {
+  const stateDir = await makeTempDir();
+  let time = 10_000;
+  let fail = true;
+  const loadFeed = vi.fn(async () => {
+    if (fail) throw new Error("offline");
+    return "evil.com\n";
+  });
+  const store = new BlocklistStore(stateDir, loadFeed, () => time);
+
+  const failedStatus = await store.ensureCurrent();
+  expect(failedStatus.refreshedAt).toBeUndefined();
+  expect(loadFeed).toHaveBeenCalledTimes(3);
+
+  // Within cooldown, ensureCurrent does not hammer unreachable feeds.
+  time += 1000;
+  await store.ensureCurrent();
+  expect(loadFeed).toHaveBeenCalledTimes(3);
+
+  // After cooldown, ensureCurrent retries and populates the cache.
+  fail = false;
+  time += BLOCKLIST_FAILURE_COOLDOWN_MS;
+  const recovered = await store.ensureCurrent();
+  expect(recovered.refreshedAt).toBe(time);
+  expect(store.check("evil.com")).toBe("evil.com");
+});
+
+test("aborting one caller does not abort a shared refresh for other callers", async () => {
+  const stateDir = await makeTempDir();
+  let release: (value: string) => void;
+  const feed = new Promise<string>((resolve) => {
+    release = resolve;
+  });
+  const store = new BlocklistStore(stateDir, async () => feed, () => Date.now());
+
+  const controller = new AbortController();
+  const first = store.ensureCurrent(controller.signal);
+  const second = store.ensureCurrent();
+
+  controller.abort();
+  await expect(first).rejects.toThrow(/abort/i);
+
+  release!("evil.com\n");
+  const status = await second;
+  expect(status.sources.urlhaus.error).toBeUndefined();
+  expect(store.check("evil.com")).toBe("evil.com");
 });
