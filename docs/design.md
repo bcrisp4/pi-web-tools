@@ -16,7 +16,7 @@ The `pi-web-tools` Pi extension package provides a `web_fetch` tool and four Bra
 
 ## Packaging and installation
 
-`package.json` declares `"pi": { "extensions": ["./index.ts"] }` and `"keywords": ["pi-package"]` so Pi discovers the extension via `pi install git:github.com/bcrisp4/pi-web-tools` or local package installs.
+`package.json` declares `"pi": { "extensions": ["./src/index.ts"] }` and `"keywords": ["pi-package"]` so Pi discovers the extension via `pi install git:github.com/bcrisp4/pi-web-tools` or local package installs.
 
 Host-provided Pi packages (`@earendil-works/pi-ai`, `@earendil-works/pi-coding-agent`, `@earendil-works/pi-tui`, `typebox`) are declared in `peerDependencies` with `"*"` and in `devDependencies` for local testing and typechecking.
 
@@ -24,12 +24,17 @@ Host-provided Pi packages (`@earendil-works/pi-ai`, `@earendil-works/pi-coding-a
 
 ## Components
 
+Modules live under `src/`. The [invariants](invariants.md) identify which modules own network access, credentials and persistent state.
+
 - `index.ts`: Registers `web_fetch`, delegates Brave Search tool registration, registers `/web-tools-refresh` and `/web-tools-status`, and wires the blocklist store and fetcher.
-- `search.ts`: Registers `web_search`, `news_search`, `image_search`, and `place_search`, validates parameters and Goggles rules, retries HTTP 429 responses, formats results, and provides TUI renderers.
+- `search.ts` defines Pi schemas, formats results and renders search tools in the TUI.
+- `goggles.ts` validates and encodes Brave reranking rules.
+- `brave.ts` owns the fixed HTTPS endpoints, credential, retry policy and JSON error handling. Callers supply a search kind and query parameters. Redirects fail so a new destination cannot receive the subscription header.
+- `feeds.ts` downloads only the configured threat feeds, with separate time and size limits.
 - `policy.ts`: Parses and validates URLs, hostnames, redirects, and IP addresses.
-- `blocklist.ts`: Downloads threat feeds, parses host/domain/URL lines, validates and persists the atomic JSON cache, and performs domain and parent-domain matching.
+- `blocklist.ts`: Parses host/domain/URL lines, validates and persists the atomic JSON cache, and performs domain and parent-domain matching.
 - `fetch.ts`: Validates DNS results in the socket lookup callback, executes pinned HTTP requests via Undici, follows validated redirects, rejects non-2xx responses and unsupported content types before reading bodies, and enforces body size limits.
-- `html.ts`: Validates supported content types, removes non-content HTML elements, preserves structure for `<br>` and tables, and normalizes text without corrupting Markdown indentation or JSON strings.
+- `html.ts`: Uses parse5 and an iterative traversal to bound call stack use on deeply nested documents. Removes non-content HTML elements, preserves structure for `<br>` and tables, and normalizes text without corrupting Markdown indentation or JSON strings.
 - `truncate.ts`: Applies Pi's standard 50 KB / 2,000-line head truncation while preserving leading prefixes on oversized first lines.
 
 ## Tool interface
@@ -38,7 +43,7 @@ Host-provided Pi packages (`@earendil-works/pi-ai`, `@earendil-works/pi-coding-a
 
 Accepts `{ url: string }`.
 
-Returns a header block containing final URL, HTTP status, content type, redirect count, and any cache warning, followed by extracted text. Placing warnings in the header ensures head truncation never drops security notices.
+Returns any cache warning first, followed by the final URL, HTTP status, content type, redirect count and extracted text. The warning must fit even if the URL alone exceeds the output limit.
 
 ### Brave Search tools
 
@@ -89,6 +94,8 @@ The extension maintains a local set of normalized domain names. A match blocks t
 Throws clear errors for policy blocks, malformed URLs, non-2xx HTTP responses, DNS/connection/TLS failures, timeouts, redirect limits, oversized responses, unsupported content types, missing `BRAVE_API_KEY`, invalid Goggles syntax, and Brave API errors. Policy and HTTP errors do not include response bodies.
 
 ## Tests
+
+The [session test](../test/session.test.ts) starts the installed Pi CLI against a loopback provider in a temporary home. It exercises package discovery, tool schemas, a real cache lookup and the error returned to the model. The [live test](../test/page.integration.ts) uses public DNS and TLS independently of the cache.
 
 Unit tests use injected DNS/HTTP fakes and mocked `fetch` without contacting public services. They cover URL/hostname/IP policy, feed parsing and atomic cache persistence, HTML/Markdown/JSON extraction, redirect/size/status/content-type enforcement, truncation, Brave Search tools, Goggles validation, retries, and TUI renderers.
 

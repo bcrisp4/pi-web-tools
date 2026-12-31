@@ -49,7 +49,7 @@ export function assertPublicAddress(address: string): void {
   }
 }
 
-export function assertPublicAddresses(addresses: DnsAddress[]): void {
+export function assertPublicAddresses(addresses: DnsAddress[]): asserts addresses is [DnsAddress, ...DnsAddress[]] {
   if (addresses.length === 0) throw new WebPolicyError("DNS", "no addresses returned");
   for (const { address } of addresses) assertPublicAddress(address);
 }

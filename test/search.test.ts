@@ -1,6 +1,8 @@
+import { once } from "node:events";
+import { createServer } from "node:http";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import defaultExport, { registerWebTools } from "../index.js";
+import defaultExport, { registerWebTools } from "../src/index.js";
 
 type ToolDefinition = {
   name: string;
@@ -9,7 +11,7 @@ type ToolDefinition = {
   renderResult?: (result: any, options: any, theme: any, context: any) => any;
 };
 
-function registerTools(): Record<string, ToolDefinition> {
+function registerTools() {
   const registeredTools: Record<string, ToolDefinition> = {};
   const mockPi = {
     registerTool: vi.fn((toolDefinition: ToolDefinition) => {
@@ -19,7 +21,17 @@ function registerTools(): Record<string, ToolDefinition> {
   } as unknown as ExtensionAPI;
 
   registerWebTools(mockPi);
-  return registeredTools;
+  function tool(name: string) {
+    const definition = registeredTools[name];
+    if (!definition) throw new Error(`Missing tool: ${name}`);
+    return definition;
+  }
+  return {
+    web_search: tool("web_search"),
+    image_search: tool("image_search"),
+    news_search: tool("news_search"),
+    place_search: tool("place_search"),
+  };
 }
 
 function mockJsonResponse(body: unknown, init: { status?: number; statusText?: string; headers?: Record<string, string> } = {}) {
@@ -48,15 +60,6 @@ afterEach(() => {
 });
 
 describe("combined web tools extension", () => {
-  it("registers the search tools with the Pi extension harness", () => {
-    const tools = registerTools();
-
-    expect(Object.keys(tools)).toContain("web_search");
-    expect(Object.keys(tools)).toContain("image_search");
-    expect(Object.keys(tools)).toContain("news_search");
-    expect(Object.keys(tools)).toContain("place_search");
-  });
-
   it("default export registers all tools and commands", () => {
     const registeredTools: Record<string, unknown> = {};
     const mockPi = {
@@ -407,6 +410,31 @@ describe("Brave API error handling and retries", () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
+  it("does not forward the Brave token on a redirect", async ({ onTestFinished }) => {
+    vi.stubEnv("BRAVE_API_KEY", "test-api-key");
+    const forwarded: unknown[] = [];
+    const server = createServer((request, response) => {
+      if (request.url === "/search") {
+        response.writeHead(302, { location: "/destination" }).end();
+      } else {
+        forwarded.push(request.headers["x-subscription-token"]);
+        response.end("{}");
+      }
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    onTestFinished(() => server[Symbol.asyncDispose]());
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Missing server address");
+    const realFetch = fetch;
+    vi.stubGlobal("fetch", (_url: string, init: RequestInit) =>
+      realFetch(`http://127.0.0.1:${address.port}/search`, init));
+
+    await expect(registerTools().web_search.execute("redirect", { query: "test" }))
+      .rejects.toThrow(/request failed/);
+    expect(forwarded).toEqual([]);
+  });
+
   it("extracts nested Brave error.detail instead of generic type ErrorResponse", async () => {
     vi.stubEnv("BRAVE_API_KEY", "bad-key");
     vi.stubGlobal(
@@ -470,7 +498,7 @@ describe("search tool renderers", () => {
     const theme = mockTheme();
     const keyHint = vi.fn((id: string, desc: string) => `${id}:${desc}`);
 
-    for (const name of ["web_search", "image_search", "news_search", "place_search"]) {
+    for (const name of ["web_search", "image_search", "news_search", "place_search"] as const) {
       const component = tools[name].renderCall!({}, theme, { expanded: false, keyHint });
       expect(component).toBeDefined();
     }

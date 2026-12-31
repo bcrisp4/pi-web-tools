@@ -3,7 +3,7 @@ import {
   createValidatedLookup,
   createWebFetcher,
   type HttpResponse,
-} from "../fetch.js";
+} from "../src/fetch.js";
 
 function response(status: number, headers: Record<string, string>, body: string): HttpResponse {
   return { status, headers: new Headers(headers), body: new TextEncoder().encode(body) };

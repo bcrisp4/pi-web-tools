@@ -22,8 +22,8 @@ vi.mock("undici", async (importOriginal) => {
   return { ...actual, fetch: undiciFetch };
 });
 
-import { registerWebTools } from "../index.js";
-import type { BlocklistStatus } from "../blocklist.js";
+import { registerWebTools } from "../src/index.js";
+import type { BlocklistStatus } from "../src/blocklist.js";
 
 afterEach(async () => {
   vi.useRealTimers();
@@ -52,13 +52,16 @@ function store(status = currentStatus) {
 }
 
 function registerWithCommands(dependencies: Parameters<typeof registerWebTools>[1]) {
-  const tools: Array<{ execute: Function }> = [];
+  let webFetch: { execute: Function } | undefined;
   const commands = new Map<string, { handler: Function }>();
   registerWebTools({
-    registerTool: (definition: { execute: Function }) => tools.push(definition),
+    registerTool: (definition: { name: string; execute: Function }) => {
+      if (definition.name === "web_fetch") webFetch = definition;
+    },
     registerCommand: (name: string, definition: { handler: Function }) => commands.set(name, definition),
   } as never, dependencies);
-  return { tools, commands };
+  if (!webFetch) throw new Error("Missing web_fetch");
+  return { webFetch, commands };
 }
 
 test("registers web_fetch, the search tools, and the web tools commands", () => {
@@ -81,7 +84,7 @@ test("registers web_fetch, the search tools, and the web tools commands", () => 
 
 test("web_fetch returns page text and a cache warning", async () => {
   const blocklistStore = store();
-  const { tools } = registerWithCommands({
+  const { webFetch } = registerWithCommands({
     store: blocklistStore,
     fetcher: {
       fetch: async () => ({
@@ -94,7 +97,7 @@ test("web_fetch returns page text and a cache warning", async () => {
     },
   });
 
-  const result = await tools[0].execute("call", { url: "https://example.com/" });
+  const result = await webFetch.execute("call", { url: "https://example.com/" });
   expect(blocklistStore.ensureCurrent).toHaveBeenCalledOnce();
   expect(result.content[0].text).toContain("Page text");
   expect(result.content[0].text).toContain("Warning: Threat blocklist cache is unavailable.");
@@ -116,9 +119,9 @@ test("web_fetch runs ensureCurrent before the page fetch", async () => {
       redirects: 0,
     };
   });
-  const { tools } = registerWithCommands({ store: blocklistStore, fetcher: { fetch } });
+  const { webFetch } = registerWithCommands({ store: blocklistStore, fetcher: { fetch } });
 
-  await tools[0].execute("call", { url: "https://example.com/" });
+  await webFetch.execute("call", { url: "https://example.com/" });
 
   expect(events).toEqual(["ensureCurrent", "fetch"]);
 });
@@ -142,9 +145,9 @@ test("web_fetch warns when blocklist refresh fails and the cached status is unav
     text: "Page text",
     redirects: 0,
   }));
-  const { tools } = registerWithCommands({ store: blocklistStore, fetcher: { fetch } });
+  const { webFetch } = registerWithCommands({ store: blocklistStore, fetcher: { fetch } });
 
-  const result = await tools[0].execute("call", { url: "https://example.com/" });
+  const result = await webFetch.execute("call", { url: "https://example.com/" });
   expect(fetch).toHaveBeenCalledOnce();
   expect(result.content[0].text).toContain("Warning: Threat blocklist cache is unavailable.");
 });
@@ -159,9 +162,9 @@ test("web_fetch warns that the cache is stale when a refresh rejection leaves a 
     text: "Page text",
     redirects: 0,
   }));
-  const { tools } = registerWithCommands({ store: blocklistStore, fetcher: { fetch } });
+  const { webFetch } = registerWithCommands({ store: blocklistStore, fetcher: { fetch } });
 
-  const result = await tools[0].execute("call", { url: "https://example.com/" });
+  const result = await webFetch.execute("call", { url: "https://example.com/" });
   expect(result.content[0].text).toContain("Warning: Threat blocklist cache is stale.");
 });
 
@@ -176,7 +179,7 @@ test("web_fetch preserves cache warnings even when page text is truncated", asyn
       openPhish: { domains: [] },
     },
   };
-  const { tools } = registerWithCommands({
+  const { webFetch } = registerWithCommands({
     store: store(staleStatus),
     fetcher: {
       fetch: async () => ({
@@ -189,13 +192,31 @@ test("web_fetch preserves cache warnings even when page text is truncated", asyn
     },
   });
 
-  const result = await tools[0].execute("call", { url: "https://example.com/" });
+  const result = await webFetch.execute("call", { url: "https://example.com/" });
   expect(result.content[0].text).toContain("Warning: Threat blocklist cache is stale.");
   expect(result.content[0].text).toContain("[output truncated]");
 });
 
+test("a long final URL cannot hide a stale blocklist warning", async () => {
+  const { webFetch } = registerWithCommands({
+    store: store(),
+    fetcher: {
+      fetch: async () => ({
+        url: "https://example.com/" + "x".repeat(DEFAULT_MAX_BYTES),
+        contentType: "text/plain",
+        text: "Page text",
+        warning: "Threat blocklist cache is stale.",
+        redirects: 0,
+      }),
+    },
+  });
+  const result = await webFetch.execute("call", { url: "https://example.com/" });
+  expect(result.content[0].text).toContain("Warning: Threat blocklist cache is stale.");
+  expect(Buffer.byteLength(result.content[0].text)).toBeLessThanOrEqual(DEFAULT_MAX_BYTES);
+});
+
 test("web_fetch surfaces HTTP status codes in formatted output", async () => {
-  const { tools } = registerWithCommands({
+  const { webFetch } = registerWithCommands({
     store: store(),
     fetcher: {
       fetch: async () => ({
@@ -208,7 +229,7 @@ test("web_fetch surfaces HTTP status codes in formatted output", async () => {
     },
   });
 
-  const result = await tools[0].execute("call", { url: "https://example.com/ok" });
+  const result = await webFetch.execute("call", { url: "https://example.com/ok" });
   expect(result.content[0].text).toContain("Status: 200");
 });
 
@@ -220,9 +241,9 @@ test("web_fetch rethrows immediately when aborted during blocklist refresh", asy
     throw new DOMException("Aborted", "AbortError");
   });
   const fetch = vi.fn();
-  const { tools } = registerWithCommands({ store: blocklistStore, fetcher: { fetch } });
+  const { webFetch } = registerWithCommands({ store: blocklistStore, fetcher: { fetch } });
 
-  await expect(tools[0].execute("call", { url: "https://example.com/" }, controller.signal))
+  await expect(webFetch.execute("call", { url: "https://example.com/" }, controller.signal))
     .rejects.toThrow("Aborted");
   expect(fetch).not.toHaveBeenCalled();
 });
@@ -242,7 +263,7 @@ test("web-tools-status displays cacheError when cache is corrupt", async () => {
   const notify = vi.fn();
 
   await commands.get("web-tools-status")!.handler([], { ui: { notify } });
-  expect(notify.mock.calls[0][0]).toContain("Cache error: corrupt cache file");
+  expect(notify.mock.calls[0]![0]).toContain("Cache error: corrupt cache file");
 });
 
 test("commands report source counts and errors, cache age, and unique domains", async () => {
@@ -268,11 +289,11 @@ test("commands report source counts and errors, cache age, and unique domains", 
 
   expect(blocklistStore.refresh).toHaveBeenCalledOnce();
   expect(blocklistStore.status).toHaveBeenCalledOnce();
-  expect(notify.mock.calls[0][0]).toContain("urlhaus: 2 domains");
-  expect(notify.mock.calls[0][0]).toContain("certPolska: 2 domains, error: source unavailable");
-  expect(notify.mock.calls[1][0]).toContain("Cache age: 5000 ms");
-  expect(notify.mock.calls[1][0]).toContain("Total domains: 3");
-  expect(notify.mock.calls[1][0]).toContain("openPhish: 0 domains");
+  expect(notify.mock.calls[0]![0]).toContain("urlhaus: 2 domains");
+  expect(notify.mock.calls[0]![0]).toContain("certPolska: 2 domains, error: source unavailable");
+  expect(notify.mock.calls[1]![0]).toContain("Cache age: 5000 ms");
+  expect(notify.mock.calls[1]![0]).toContain("Total domains: 3");
+  expect(notify.mock.calls[1]![0]).toContain("openPhish: 0 domains");
 });
 
 test("threat feed requests reject redirects", async () => {
@@ -296,7 +317,7 @@ test("threat feed requests reject redirects", async () => {
 });
 
 test("web_fetch marks a truncated long single-line response", async () => {
-  const { tools } = registerWithCommands({
+  const { webFetch } = registerWithCommands({
     store: store(),
     fetcher: {
       fetch: async () => ({
@@ -308,7 +329,7 @@ test("web_fetch marks a truncated long single-line response", async () => {
     },
   });
 
-  const result = await tools[0].execute("call", { url: "https://example.com/" });
+  const result = await webFetch.execute("call", { url: "https://example.com/" });
 
   expect(result.content[0].text).toContain("[output truncated]");
   expect(result.details.truncation.truncated).toBe(true);
@@ -316,7 +337,7 @@ test("web_fetch marks a truncated long single-line response", async () => {
 
 test("web_fetch keeps the leading prefix when the first formatted line exceeds the byte limit", async () => {
   const hugeUrl = `https://example.com/${"y".repeat(60 * 1024)}`;
-  const { tools } = registerWithCommands({
+  const { webFetch } = registerWithCommands({
     store: store(),
     fetcher: {
       fetch: async () => ({
@@ -328,7 +349,7 @@ test("web_fetch keeps the leading prefix when the first formatted line exceeds t
     },
   });
 
-  const result = await tools[0].execute("call", { url: hugeUrl });
+  const result = await webFetch.execute("call", { url: hugeUrl });
 
   expect(result.content[0].text).toMatch(/^Fetched: https:\/\/example\.com\//);
   expect(result.content[0].text).toContain("[output truncated]");
@@ -353,7 +374,7 @@ test("web_fetch keeps the leading prefix when the first line fits the full budge
   expect(firstLineBytes).toBeGreaterThan(contentLimitBytes);
   expect(firstLineBytes).toBeLessThan(DEFAULT_MAX_BYTES);
 
-  const { tools } = registerWithCommands({
+  const { webFetch } = registerWithCommands({
     store: store(),
     fetcher: {
       fetch: async () => ({
@@ -367,7 +388,7 @@ test("web_fetch keeps the leading prefix when the first line fits the full budge
     },
   });
 
-  const result = await tools[0].execute("call", { url: hugeUrl });
+  const result = await webFetch.execute("call", { url: hugeUrl });
   const text = result.content[0].text as string;
 
   expect(text).toMatch(/^Fetched: https:\/\/example\.com\//);

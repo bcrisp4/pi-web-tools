@@ -2,6 +2,8 @@
 
 Pi extension package that provides safe web content retrieval (`web_fetch`) and Brave Search tools (`web_search`, `news_search`, `image_search`, `place_search`).
 
+Requires Pi and Node.js 22.19 or later. Search queries go to Brave. Page requests go directly to the requested site. Read the [security policy](SECURITY.md) and [feed terms](#threat-feeds) before use.
+
 ## Install
 
 Install directly from GitHub with Pi:
@@ -15,7 +17,7 @@ Or install from a local clone:
 ```bash
 git clone https://github.com/bcrisp4/pi-web-tools.git
 cd pi-web-tools
-npm install
+npm ci
 pi install ./
 ```
 
@@ -77,7 +79,7 @@ Searches can use a query, a location string, or a latitude and longitude pair. R
 
 All search tools read `BRAVE_API_KEY` from the environment and send it in the `X-Subscription-Token` header.
 
-Requests use a 30-second timeout. The extension retries HTTP 429 responses once and honors the `Retry-After` header up to a 10-second delay. Pi cancellation signals cancel active requests and retry waits.
+Search requests reject redirects and use a 30-second timeout. The extension retries HTTP 429 responses once and honors the `Retry-After` header up to a 10-second delay. Pi cancellation signals cancel active requests and retry waits.
 
 The extension returns readable errors for missing API keys, empty queries, invalid Goggles rules, non-JSON responses, and failed HTTP requests.
 
@@ -114,7 +116,7 @@ The extension maintains a local blocklist cache that refreshes at most once ever
 | CERT Polska Warning List v2 | Phishing and fraud domains | `https://hole.cert.pl/domains/v2/domains.txt` |
 | OpenPhish Community Feed | Phishing URLs and domains | `https://raw.githubusercontent.com/openphish/public_feed/refs/heads/main/feed.txt` |
 
-The OpenPhish Community Feed permits non-commercial use only. Commercial users must not use this extension while `BLOCKLIST_SOURCES` includes that source. See `blocklist.ts` for the current source list.
+The OpenPhish Community Feed permits non-commercial use only. Commercial users must not use this extension while `BLOCKLIST_SOURCES` includes that source. See [src/blocklist.ts](src/blocklist.ts) for the current source list.
 
 The extension matches requested hostnames against the blocklist. A match blocks the exact domain and all subdomains.
 
@@ -153,25 +155,9 @@ Cache files are stored in `~/.pi/agent/state/web-tools/`.
 
 ## Development
 
-Requires Node.js 22.19 or later.
+Run `npm ci` and `just check`. See [Contributing](CONTRIBUTING.md) for live verification and repository checks.
 
-Install dependencies:
-
-```bash
-npm install
-```
-
-Run unit tests:
-
-```bash
-npm test
-```
-
-Run the TypeScript check:
-
-```bash
-npm run typecheck
-```
+The [design](docs/design.md) describes the module boundaries. The [invariants](docs/invariants.md) link each guarantee to its checks.
 
 ## License
 

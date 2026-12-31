@@ -2,20 +2,18 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { Agent, fetch as undiciFetch } from "undici";
+import { loadThreatFeed } from "./feeds.js";
 import {
   BLOCKLIST_SOURCES,
   BlocklistStore,
   type BlocklistSource,
   type BlocklistStatus,
 } from "./blocklist.js";
-import { createPinnedRequest, createWebFetcher, readLimitedBody, type WebFetcher } from "./fetch.js";
+import { createPinnedRequest, createWebFetcher, type WebFetcher } from "./fetch.js";
 import { registerBraveSearchTools } from "./search.js";
 import { truncateToolOutput } from "./truncate.js";
 
 const STATE_DIR = join(homedir(), ".pi", "agent", "state", "web-tools");
-const SOURCE_MAX_BYTES = 20 * 1024 * 1024;
-const SOURCE_TIMEOUT_MS = 30_000;
 const CACHE_UNAVAILABLE_WARNING = "Threat blocklist cache is unavailable.";
 const CACHE_STALE_WARNING = "Threat blocklist cache is stale.";
 
@@ -127,33 +125,6 @@ function createFetcher(store: BlocklistStoreDependency): WebFetcher {
   });
 }
 
-async function loadThreatFeed(source: BlocklistSource, url: string, signal?: AbortSignal): Promise<string> {
-  const fixedUrl = BLOCKLIST_SOURCES[source];
-  if (url !== fixedUrl) throw new Error("unexpected threat feed URL");
-
-  const agent = new Agent({ maxResponseSize: SOURCE_MAX_BYTES });
-  const deadline = AbortSignal.timeout(SOURCE_TIMEOUT_MS);
-  const requestSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
-
-  try {
-    const response = await undiciFetch(fixedUrl, {
-      method: "GET",
-      redirect: "error",
-      credentials: "omit",
-      dispatcher: agent,
-      signal: requestSignal,
-    });
-    if (!response.ok) {
-      await response.body?.cancel().catch(() => undefined);
-      throw new Error(`threat feed request failed: ${response.status}`);
-    }
-    if (!response.body) throw new Error("threat feed response has no body");
-    return await readLimitedBody(response.body as ReadableStream<Uint8Array>, SOURCE_MAX_BYTES);
-  } finally {
-    await agent.destroy();
-  }
-}
-
 async function warningAfterRefreshFailure(store: BlocklistStoreDependency): Promise<string> {
   try {
     const status = await store.status();
@@ -185,7 +156,7 @@ function formatFetchResult(
   header.push(`Content-Type: ${page.contentType}`, `Redirects: ${page.redirects}`);
   // Place warnings in the header before page text so head-truncation of large
   // pages cannot silently drop security notices.
-  if (warning) header.push(`Warning: ${warning}`);
+  if (warning) header.unshift(`Warning: ${warning}`);
   return [...header, "", page.text].join("\n");
 }
 

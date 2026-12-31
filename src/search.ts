@@ -17,21 +17,15 @@ import type { ExtensionAPI, ToolDefinition } from "@earendil-works/pi-coding-age
 import { StringEnum } from "@earendil-works/pi-ai";
 import { Container, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
+import { braveSearch } from "./brave.js";
+import { appendGoggles, GogglesParam, validateGoggles } from "./goggles.js";
 import { truncateToolOutput } from "./truncate.js";
 
-const LLM_CONTEXT_ENDPOINT = "https://api.search.brave.com/res/v1/llm/context";
-const IMAGE_ENDPOINT = "https://api.search.brave.com/res/v1/images/search";
-const NEWS_ENDPOINT = "https://api.search.brave.com/res/v1/news/search";
-const PLACE_ENDPOINT = "https://api.search.brave.com/res/v1/local/place_search";
-const DEFAULT_TIMEOUT_MS = 30_000;
 const DEFAULT_COUNT = 10;
 const DEFAULT_NEWS_COUNT = 20;
 const DEFAULT_IMAGE_COUNT = 50;
 const DEFAULT_PLACE_COUNT = 20;
 const DEFAULT_MAX_TOKENS = 4096;
-const MAX_ATTEMPTS = 2;
-const MAX_RETRY_DELAY_MS = 10_000;
-
 interface BraveGroundingItem {
   url?: string;
   title?: string;
@@ -143,200 +137,6 @@ function stringEnum<const T extends readonly string[]>(
   options?: { description?: string; default?: T[number] },
 ) {
   return Type.Unsafe<T[number]>(StringEnum(values, options));
-}
-
-function retryDelayMs(response: Response, attempt: number): number {
-  const retryAfter = response.headers.get("retry-after");
-  if (retryAfter) {
-    const seconds = Number(retryAfter);
-    if (Number.isFinite(seconds) && seconds >= 0) {
-      return Math.min(seconds * 1000, MAX_RETRY_DELAY_MS);
-    }
-
-    const retryAt = Date.parse(retryAfter);
-    if (Number.isFinite(retryAt)) {
-      return Math.min(Math.max(0, retryAt - Date.now()), MAX_RETRY_DELAY_MS);
-    }
-  }
-
-  return Math.min(1000 * 2 ** (attempt - 1), MAX_RETRY_DELAY_MS);
-}
-
-async function waitForRetry(delayMs: number, label: string, signal?: AbortSignal): Promise<void> {
-  if (signal?.aborted) {
-    throw new Error(`${label} request aborted.`);
-  }
-
-  await new Promise<void>((resolve, reject) => {
-    const onAbort = () => {
-      clearTimeout(timer);
-      reject(new Error(`${label} request aborted.`));
-    };
-    const timer = setTimeout(() => {
-      signal?.removeEventListener("abort", onAbort);
-      resolve();
-    }, delayMs);
-    signal?.addEventListener("abort", onAbort, { once: true });
-  });
-}
-
-function requireApiKey(): string {
-  const apiKey = process.env.BRAVE_API_KEY?.trim();
-  if (!apiKey) {
-    throw new Error(
-      "BRAVE_API_KEY is not set. Set it in the environment and reload pi.",
-    );
-  }
-  return apiKey;
-}
-
-function errorDetail(data: unknown): string | undefined {
-  if (typeof data !== "object" || data === null) return undefined;
-  const obj = data as Record<string, unknown>;
-  if (typeof obj.message === "string" && obj.message) return obj.message;
-  if (typeof obj.detail === "string" && obj.detail) return obj.detail;
-  if (Array.isArray(obj.detail) && obj.detail.length > 0) {
-    const first = obj.detail[0];
-    if (typeof first === "string") return first;
-    if (typeof first === "object" && first !== null) {
-      const item = first as Record<string, unknown>;
-      if (typeof item.msg === "string") return item.msg;
-      if (typeof item.message === "string") return item.message;
-    }
-  }
-  if (typeof obj.error === "string" && obj.error) return obj.error;
-  if (typeof obj.error === "object" && obj.error !== null) {
-    const nested = obj.error as Record<string, unknown>;
-    if (typeof nested.detail === "string" && nested.detail) return nested.detail;
-    if (typeof nested.message === "string" && nested.message) return nested.message;
-    if (typeof nested.code === "string" && nested.code) return nested.code;
-  }
-  if (typeof obj.type === "string" && obj.type) return obj.type;
-  return undefined;
-}
-
-async function braveFetch(
-  label: string,
-  url: string,
-  apiKey: string,
-  signal?: AbortSignal,
-): Promise<Response> {
-  let response: Response | undefined;
-
-  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
-    if (signal?.aborted) throw new Error(`${label} request aborted.`);
-
-    const timeoutSignal = AbortSignal.timeout(DEFAULT_TIMEOUT_MS);
-    try {
-      const requestSignal = signal
-        ? AbortSignal.any([signal, timeoutSignal])
-        : timeoutSignal;
-      response = await fetch(url, {
-        headers: {
-          Accept: "application/json",
-          "X-Subscription-Token": apiKey,
-        },
-        signal: requestSignal,
-      });
-    } catch (error) {
-      if (signal?.aborted) throw new Error(`${label} request aborted.`);
-      if (timeoutSignal.aborted || (error instanceof DOMException && error.name === "TimeoutError")) {
-        throw new Error(`${label} timed out after ${DEFAULT_TIMEOUT_MS / 1000}s.`);
-      }
-      const message = error instanceof Error ? error.message : String(error);
-      throw new Error(`${label} request failed: ${message}`);
-    }
-
-    if (response.status !== 429 || attempt === MAX_ATTEMPTS) break;
-
-    const delayMs = retryDelayMs(response, attempt);
-    await response.body?.cancel();
-    await waitForRetry(delayMs, label, signal);
-  }
-
-  if (!response) throw new Error(`${label} did not return a response.`);
-  return response;
-}
-
-async function parseJson<T>(response: Response, label: string): Promise<T> {
-  let data: T;
-  try {
-    data = (await response.json()) as T;
-  } catch {
-    throw new Error(`${label} returned non-JSON response (HTTP ${response.status}).`);
-  }
-
-  if (!response.ok) {
-    const detail = errorDetail(data) ?? response.statusText;
-    throw new Error(`${label} failed (HTTP ${response.status}): ${detail}`);
-  }
-
-  return data;
-}
-
-const GOGGLES_ACTIONS = new Set(["$boost", "$downrank", "$discard"]);
-const INLINE_ACTION_RE = /\$([a-zA-Z][a-zA-Z0-9_-]*)/g;
-const HOSTED_URL_RE = /^https?:\/\//i;
-const MAX_GOGGLES_VALUES = 3;
-
-function gogglesValues(goggles: unknown): string[] {
-  const list = Array.isArray(goggles) ? goggles : [goggles];
-  return list.filter((g): g is string => typeof g === "string" && g.trim().length > 0);
-}
-
-function validateInlineGoggleRules(spec: string): void {
-  const lines = spec.split("\n");
-  for (const rawLine of lines) {
-    const line = rawLine.trim();
-    if (!line || line.startsWith("!")) continue;
-
-    INLINE_ACTION_RE.lastIndex = 0;
-    let match: RegExpExecArray | null;
-    while ((match = INLINE_ACTION_RE.exec(line)) !== null) {
-      const token = `$${match[1]}`;
-      if (GOGGLES_ACTIONS.has(token)) continue;
-      throw new Error(
-        `Unknown Goggles action "${token}" in "${line}". ` +
-          `Valid actions are $boost[=N], $downrank[=N], and $discard. ` +
-          `To exclude a site from results, use $discard,site=example.com. ` +
-          `Parameter N sets strength (1-10), for example $boost=3,site=theverge.com. ` +
-          `For the full syntax, see the Brave Goggles documentation.`,
-      );
-    }
-  }
-}
-
-function validateGoggles(goggles: unknown): void {
-  if (goggles === undefined || goggles === null) return;
-
-  const values = gogglesValues(goggles);
-  if (values.length > MAX_GOGGLES_VALUES) {
-    throw new Error(
-      `Goggles accepts at most ${MAX_GOGGLES_VALUES} values per query (hosted URLs and/or inline rule sets).`,
-    );
-  }
-
-  for (const value of values) {
-    const trimmed = value.trim();
-    if (HOSTED_URL_RE.test(trimmed) && !/[\r\n]/.test(trimmed)) {
-      try {
-        new URL(trimmed);
-      } catch {
-        throw new Error(
-          `Invalid hosted Goggles URL "${value}". ` +
-            `Pass a full http(s) URL to a Goggles file, or pass inline rules instead.`,
-        );
-      }
-      continue;
-    }
-    validateInlineGoggleRules(value);
-  }
-}
-
-function appendGoggles(searchParams: URLSearchParams, goggles: unknown): void {
-  for (const goggle of gogglesValues(goggles)) {
-    searchParams.append("goggles", goggle.trim());
-  }
 }
 
 function textContent(result: { content: Array<{ type: string; text?: string }> }): string {
@@ -491,33 +291,6 @@ function formatAddressItem(item: AddressResult): string {
   return `${name}${distance}${coords}`;
 }
 
-const GOGGLES_HELP =
-  "How to use Goggles for custom search re-ranking. Pass EITHER: " +
-  "(1) a hosted Goggles URL (GitHub, GitLab, or Gist), OR (2) inline rules, OR (3) up to 3 mixed values as an array. " +
-  "Inline actions by domain, path, or wildcard:\n" +
-  "  $boost=N,site=domain       boost a site\n" +
-  "  $downrank=N,site=domain    push a site down\n" +
-  "  $discard,site=domain       remove a site entirely\n" +
-  "  $boost,path               target a path, e.g. /blog/$boost\n" +
-  "  *$boost                    match any characters, e.g. */api/*$boost\n" +
-  "Strength N is 1-10. Separate multiple inline rules with newlines. " +
-  "At most 3 goggles values per query. $discard removes results, so to exclude e.g. reddit use $discard,site=reddit.com. " +
-  "Invalid actions raise an error that lists the valid ones, which is the fastest way to discover the syntax.";
-
-const GogglesParam = Type.Optional(
-  Type.Union(
-    [
-      Type.String({ description: GOGGLES_HELP }),
-      Type.Array(Type.String(), {
-        minItems: 1,
-        maxItems: 3,
-        description: `Up to 3 Goggles values (hosted URLs and/or inline rule strings). ${GOGGLES_HELP}`,
-      }),
-    ],
-    { description: GOGGLES_HELP },
-  ),
-);
-
 export function registerBraveSearchTools(
   pi: Pick<ExtensionAPI, "registerTool">,
 ): void {
@@ -573,7 +346,6 @@ export function registerBraveSearchTools(
       goggles: GogglesParam,
     }),
     async execute(_toolCallId, params, signal) {
-      const apiKey = requireApiKey();
       validateGoggles(params.goggles);
 
       const query = params.query.trim();
@@ -593,9 +365,7 @@ export function registerBraveSearchTools(
       if (params.safesearch !== undefined) searchParams.set("safesearch", params.safesearch);
       appendGoggles(searchParams, params.goggles);
 
-      const url = `${LLM_CONTEXT_ENDPOINT}?${searchParams.toString()}`;
-      const response = await braveFetch("Brave search", url, apiKey, signal);
-      const data = await parseJson<BraveResponse>(response, "Brave search");
+      const data = await braveSearch<BraveResponse>("web", "Brave search", searchParams, signal);
 
       const generic = data.grounding?.generic ?? [];
       const map = data.grounding?.map ?? [];
@@ -671,7 +441,6 @@ export function registerBraveSearchTools(
       ),
     }),
     async execute(_toolCallId, params, signal) {
-      const apiKey = requireApiKey();
 
       const query = params.query.trim();
       if (!query) {
@@ -687,9 +456,7 @@ export function registerBraveSearchTools(
       if (params.safesearch !== undefined) searchParams.set("safesearch", params.safesearch);
       if (params.spellcheck !== undefined) searchParams.set("spellcheck", String(params.spellcheck));
 
-      const url = `${IMAGE_ENDPOINT}?${searchParams.toString()}`;
-      const response = await braveFetch("Brave image search", url, apiKey, signal);
-      const data = await parseJson<ImageResponse>(response, "Brave image search");
+      const data = await braveSearch<ImageResponse>("image", "Brave image search", searchParams, signal);
 
       const results = data.results ?? [];
       const alteredQuery = data.query?.altered ?? null;
@@ -787,7 +554,6 @@ export function registerBraveSearchTools(
       goggles: GogglesParam,
     }),
     async execute(_toolCallId, params, signal) {
-      const apiKey = requireApiKey();
       validateGoggles(params.goggles);
 
       const query = params.query.trim();
@@ -807,9 +573,7 @@ export function registerBraveSearchTools(
       if (params.extraSnippets !== undefined) searchParams.set("extra_snippets", String(params.extraSnippets));
       appendGoggles(searchParams, params.goggles);
 
-      const url = `${NEWS_ENDPOINT}?${searchParams.toString()}`;
-      const response = await braveFetch("Brave news search", url, apiKey, signal);
-      const data = await parseJson<NewsResponse>(response, "Brave news search");
+      const data = await braveSearch<NewsResponse>("news", "Brave news search", searchParams, signal);
 
       const results = data.results ?? [];
       const mutatedByGoggles = data.mutated_by_goggles ?? false;
@@ -906,7 +670,6 @@ export function registerBraveSearchTools(
       ),
     }),
     async execute(_toolCallId, params, signal) {
-      const apiKey = requireApiKey();
 
       const query = typeof params.query === "string" ? params.query.trim() : "";
       const location = typeof params.location === "string" ? params.location.trim() : "";
@@ -933,9 +696,7 @@ export function registerBraveSearchTools(
       if (params.safesearch !== undefined) searchParams.set("safesearch", params.safesearch);
       if (params.spellcheck !== undefined) searchParams.set("spellcheck", String(params.spellcheck));
 
-      const url = `${PLACE_ENDPOINT}?${searchParams.toString()}`;
-      const response = await braveFetch("Brave place search", url, apiKey, signal);
-      const data = await parseJson<PlaceResponse>(response, "Brave place search");
+      const data = await braveSearch<PlaceResponse>("place", "Brave place search", searchParams, signal);
 
       const results = data.results ?? [];
       const addresses = data.addresses ?? [];

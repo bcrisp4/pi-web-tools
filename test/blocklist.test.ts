@@ -75,7 +75,7 @@ import {
   BLOCKLIST_SOURCES,
   BlocklistStore,
   parseFeedDomains,
-} from "../blocklist.js";
+} from "../src/blocklist.js";
 
 
 test("uses the direct OpenPhish Community Feed URL", () => {
@@ -237,8 +237,8 @@ test("creates the cache temporary file in the state directory", async () => {
   await store.ensureCurrent();
 
   expect(renameSpy).toHaveBeenCalledOnce();
-  expect(dirname(renameSpy.mock.calls[0][0])).toBe(stateDir);
-  expect(renameSpy.mock.calls[0][1]).toBe(join(stateDir, "blocklist.json"));
+  expect(dirname(renameSpy.mock.calls[0]![0])).toBe(stateDir);
+  expect(renameSpy.mock.calls[0]![1]).toBe(join(stateDir, "blocklist.json"));
 });
 
 test("fsyncs the state directory after the cache rename", async () => {
@@ -249,7 +249,7 @@ test("fsyncs the state directory after the cache rename", async () => {
 
   await store.ensureCurrent();
 
-  const renameCallIndex = renameSpy.mock.invocationCallOrder[0];
+  const renameCallIndex = renameSpy.mock.invocationCallOrder[0]!;
   const dirOpenCall = openSpy.mock.calls.find((call) => call[0] === stateDir);
   expect(dirOpenCall).toBeDefined();
   const dirOpenIndex = openSpy.mock.invocationCallOrder[openSpy.mock.calls.indexOf(dirOpenCall!)];

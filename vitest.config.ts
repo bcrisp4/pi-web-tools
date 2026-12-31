@@ -1,7 +1,7 @@
 import { defineConfig } from "vitest/config";
 
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
   test: {
-    include: ["test/**/*.test.ts"],
+    include: mode === "integration" ? ["test/**/*.integration.ts"] : ["test/**/*.test.ts"],
   },
-});
+}));

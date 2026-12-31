@@ -39,7 +39,7 @@ export function parseFeedDomains(text: string): Set<string> {
     if (!trimmed || trimmed.startsWith("#")) continue;
 
     if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
-      const urlToken = trimmed.split(/\s+/, 1)[0];
+      const urlToken = trimmed.split(/\s+/, 1)[0] ?? "";
       try {
         const url = new URL(urlToken);
         domains.add(normalizeHostname(url.hostname));
@@ -49,11 +49,11 @@ export function parseFeedDomains(text: string): Set<string> {
       continue;
     }
 
-    const uncommented = trimmed.split("#", 1)[0].trim();
+    const uncommented = (trimmed.split("#", 1)[0] ?? "").trim();
     if (!uncommented) continue;
 
     const parts = uncommented.split(/\s+/);
-    const candidates = parts.length > 1 && ipaddr.isValid(parts[0]) ? parts.slice(1) : [parts[0]];
+    const candidates = parts.length > 1 && parts[0] && ipaddr.isValid(parts[0]) ? parts.slice(1) : [parts[0]];
 
     for (const candidate of candidates) {
       if (!candidate) continue;
@@ -151,8 +151,7 @@ export class BlocklistStore {
 
         if (error) {
           nextStatus.sources[sourceKey] = {
-            domains: prior?.domains || [],
-            updatedAt: prior?.updatedAt,
+            ...prior,
             error,
           };
         } else if (domains) {

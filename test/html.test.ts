@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
-import { assertSupportedContentType, extractDocumentText } from "../html.js";
-import { WebPolicyError } from "../policy.js";
+import { assertSupportedContentType, extractDocumentText } from "../src/html.js";
+import { WebPolicyError } from "../src/policy.js";
 
 describe("document extraction", () => {
   test("returns visible HTML text without executable or hidden document sections", () => {
@@ -12,6 +12,16 @@ describe("document extraction", () => {
     );
 
     expect(text).toBe("Guide\n\nUseful text.");
+  });
+
+  test("extracts text from deeply nested markup without exhausting the call stack", () => {
+    const html = "<main>" + "<span>".repeat(6000) + "Text" + "</span>".repeat(6000) + "</main>";
+    expect(extractDocumentText("text/html", html)).toBe("Text");
+  });
+
+  test("selects the first visible main region and decodes entities", () => {
+    const html = '<nav><article>Menu</article></nav>Intro<div role="main">A &amp; B</div><article>Other</article>';
+    expect(extractDocumentText("text/html", html)).toBe("A & B");
   });
 
   test("normalizes plain text whitespace", () => {

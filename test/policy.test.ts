@@ -4,7 +4,7 @@ import {
   assertPublicAddresses,
   validateInitialUrl,
   validateRedirectUrl,
-} from "../policy.js";
+} from "../src/policy.js";
 
 describe("initial URL policy", () => {
   test.each([
